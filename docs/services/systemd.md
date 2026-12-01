@@ -117,22 +117,28 @@ after its finite retry budget with the last diagnostic. `Type=exec` and
 socket owner; it does not read daemon config or search for other endpoints.
 
 Stop deliberately before replacing binaries. Compare the new example with active
-configuration, apply selected changes, run the config check and restart explicitly.
+configuration and remove any active `socket.owner` setting, including an empty
+one. After installing the updated unit, inspect `systemctl cat jobud.service`
+for local overrides. An old `RuntimeDirectoryMode=0700` override prevents
+group access. Update or remove that directive, preserving other local settings.
+Run `sudo systemctl daemon-reload`, check the active INI and restart the service.
 Older database formats are rejected without migration or deletion. Do not remove
 a lock pathname or add an unconditional pre-start unlink to force startup.
 
 ## Administrative socket group
 
-The default socket is owner-only (0600). Mode 0660 grants **full daemon authority**
-to the selected group, including CLI job creation and secret management; it is
-not read-only monitoring or RBAC.
+The default socket is owner-only (`0600`). Mode `0660` grants **full JobU
+administrative access**, including CLI job execution and secret management.
+The standard unit provisions `/run/jobu` as `jobu:jobu` at `0750`, so either
+socket mode works with the shipped unit.
 
-With the standard system unit and its primary group `jobu`, set
-`socket.mode = 0660` in `/etc/jobu/jobud.ini` and run
-`sudo systemctl restart jobud.service`. To restore owner-only access, set
-`socket.mode = 0600` and restart again. Leave `socket.group` unset to use
-the primary group. Grant group membership only to trusted administrators
-and refresh their login sessions after changing membership.
+1. Add trusted administrators to the `jobu` group.
+2. Have them start a new login session and confirm that `id -nG` lists `jobu`.
+3. Set `socket.mode = 0660` in `/etc/jobu/jobud.ini`. An omitted or empty
+   `socket.group` uses the daemon's final primary group, `jobu`.
+4. Run `sudo systemctl restart jobud.service`.
+
+To revoke group access, set `socket.mode = 0600` and restart the service again.
 
 To grant access to a different `socket.group`, the daemon must have that group as a primary
 or supplementary group. The runtime directory must be owned by the daemon

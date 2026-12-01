@@ -121,12 +121,22 @@ procedure also apply to the macOS foreground workflow.
 
 This section describes Linux runtime enforcement and administrative setup.
 
-The state directory must belong to the final daemon user and have mode 0700.
-The database, WAL, SHM and lock artifacts are owner-only regular files. The
-private runtime directory is mode 0700; a group-access runtime directory is
-mode 0750 with the configured group and a mode-0660 socket. Members of that
-group have full authority, including secret management and CLI execution.
-There is no per-user authorization or read-only monitoring role.
+The daemon uses umask `0077`. The state directory must belong to the final
+daemon user and have mode `0700`. The database, its SQLite sidecars and the
+database lock are normally created at `0600`. For existing files, the startup
+path check accepts daemon-owned regular files with any subset of owner read
+and write permissions. A file at `0400` can pass this check and still fail
+when opened for writing. The endpoint lock must be a daemon-owned regular
+file with mode exactly `0600` under either socket policy.
+
+The runtime directory must also belong to the final daemon user. For an
+owner-only socket (`0600`), jobud creates a missing runtime directory at
+`0700` and accepts an existing one at `0700` or `0750`. For a group socket
+(`0660`), the runtime directory must have mode `0750`, belong to the socket
+group and be reachable through ancestors that group can traverse. Members
+can connect and exercise full JobU authority, including secret management
+and CLI execution. Directory mode `0750` prevents them from creating,
+renaming or removing entries through their group membership.
 
 Configuration must be protected against replacement through its entire parent
 chain. Root invocations require root-owned configuration without group/other
@@ -318,6 +328,21 @@ retain checkpointed wait and become partial; downtime is not charged. See
 | Runtime `jobud.failed` | Inspect `subsystem` and stable `code`, storage capacity/availability and preceding events. Admission closes on fatal state; do not assume partial cleanup repaired it. |
 | No successful output | Default `output.capture="on_error"` retains failed-attempt output. Select `"always"` deliberately if successful output is required. |
 | No delay warning | Check strict threshold, zero-off, current eligibility, log level and previous durable claim; delivery is at most once. |
+
+If the socket has an unexpected mode on the standard systemd installation,
+compare the startup records for the **same daemon PID** with the live paths:
+
+```sh
+sudo journalctl -b -u jobud.service --no-pager
+sudo stat -c '%a %u:%g %n' /run/jobu /run/jobu/jobud.sock
+```
+
+`jobud.configuration.loaded` identifies the configuration source, the file
+path when one was loaded, and the requested socket path and mode. At INFO
+level, a successful start then emits `jobud.ready` with the verified socket
+path, mode, UID, GID, group-access flag and Linux runtime directory mode.
+If startup failed before readiness, use that start's path or listener
+diagnostic. For custom paths, run `stat` on the reported socket and its parent.
 
 Usage/configuration failures normally exit 2; startup-resource/runtime failures
 exit 1; successful local actions and healthy stop exit 0. Early configuration

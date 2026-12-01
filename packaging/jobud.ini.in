@@ -87,7 +87,6 @@ cli.allow_root = false
 # Default: the path set through JB_JOBU_RUNDIR when JobU was built.
 # Value: an absolute path that fits the operating system's Unix socket path limit.
 # The socket always belongs to the account running the daemon.
-# With private access (0600 below), the socket directory uses mode 0700.
 socket.path = @JOBU_SOCKET_PATH_INI@
 
 # Who can connect to the control socket.
@@ -96,15 +95,22 @@ socket.path = @JOBU_SOCKET_PATH_INI@
 #   0660: owner and group.
 #
 # Group access grants full administrative authority, including running CLI jobs
-# and accessing secrets. For 0660, the socket directory must have the matching
-# group and mode 0750, with safe access through its parent directories.
+# and managing secrets. Restart the daemon after changing the socket mode.
+#
+# On Linux the runtime directory must belong to the daemon user. With 0600,
+# jobud creates a missing directory at 0700 and accepts an existing 0700 or
+# 0750 directory. With 0660, the directory must have mode 0750 and belong to
+# the socket group. That group must be able to traverse every ancestor.
+# The standard systemd service provisions /run/jobu at 0750 for either mode.
 socket.mode = 0600
 
-# Group that owns the socket; relevant when enabling group access above.
+# Group that owns the socket on Linux.
+# On macOS, keep socket.mode = 0600 and leave socket.group unset.
 # Default: omitted or empty uses the daemon's final primary group.
 # Value: a group name from the daemon's final primary or supplementary groups.
-# Provision the account, group memberships, and directory ownership before
-# enabling socket mode 0660.
+# The standard systemd service assigns /run/jobu to group jobu. To enable
+# access for another group, configure the service to provision that group
+# on the directory or provision the directory yourself with a custom unit.
 # socket.group = jobu
 
 

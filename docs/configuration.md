@@ -91,11 +91,16 @@ apply on Darwin.
 | `daemon.allow_root` | `false` | Unsafe permission to retain root daemon identity. A requested user switch still applies. |
 | `cli.allow_root` | `false` | Separate unsafe permission for root CLI execution. Does not authorize a root daemon. |
 
-The socket belongs to the account running the daemon. The default private
-runtime leaf is mode 0700. A mode-0660 socket requires a mode-0750 runtime leaf
-with the matching group and safe ancestor traversal.
-That group gains full administrative authority, including CLI execution and
-secret management. Managed services normally start directly as their dedicated
+The socket belongs to the account running the daemon. On Linux, its containing
+directory must also belong to the daemon user. For an owner-only socket
+(`0600`), jobud creates a missing runtime directory at `0700` and accepts an
+existing directory at `0700` or `0750`. For group access (`0660`), it creates
+or requires a `0750` directory owned by the socket group. Every ancestor must
+allow that group to traverse it. Jobud preserves existing directory metadata.
+
+Group access grants full administrative authority, including CLI execution and
+secret management. See the [systemd group setup](services/systemd.md#administrative-socket-group)
+to switch modes. Managed services normally start directly as their dedicated
 account, leaving run-as settings unset and both root permissions false.
 
 ### Execution and maintenance

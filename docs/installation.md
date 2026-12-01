@@ -438,11 +438,13 @@ cache values to `/etc/jobu`, `/var/lib/jobu` and `/run/jobu`, rejecting conflict
 The `custom` profile generates a matching unit without systemd directory
 directives; the default `none` preserves the generic path defaults. A private
 foreground deployment can use a short writable prefix and the installed normal
-layout. On Linux, explicitly provision protected parents and final-user-owned
-mode-0700 state/runtime leaves for custom paths or a dedicated daemon identity.
-A mode-0660 socket needs a matching trusted
-group, a mode-0750 runtime leaf and safe traversal; that group has full daemon
-authority. Do not use raw database/socket paths in shared `/tmp`.
+layout. For custom Linux paths, provision protected parents and ensure both
+leaf directories belong to the final daemon user. The state directory requires
+`0700`. For a private socket, jobud creates a missing runtime directory at
+`0700` and accepts an existing one at `0700` or `0750`. A group socket requires
+a `0750` runtime directory with matching group ownership and group traversal
+through its ancestors. Do not use raw database/socket paths in shared `/tmp`.
+See the [systemd group setup](services/systemd.md#administrative-socket-group).
 
 The sample documents every startup directive and daemon-default attribute.
 Optional account/proxy/CA settings and attribute overrides are commented out.

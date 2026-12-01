@@ -70,12 +70,12 @@ both locks and proving that the unchanged, daemon-owned socket refuses a
 connection. Live or ambiguous endpoints, symlinks and other file types are
 preserved; deleting a lock pathname does not safely bypass another owner.
 
-Socket mode defaults to `0600`. On Linux, configuring `socket.mode = 0660` and an
-authorized `socket.group` grants that group's members full daemon authority,
-including CLI work and secret management. This requires the protected runtime
-directory to have the matching group and mode `0750`, with traversal through
-its ancestors. Group access is an administrative trust boundary; it supplies
-neither read-only monitoring nor per-user authorization.
+Socket mode defaults to `0600`. On Linux, `socket.mode = 0660` grants the
+socket group full daemon authority, including CLI work and secret management.
+An omitted or empty `socket.group` uses the daemon's final primary group.
+Group access requires the protected runtime directory to have the matching
+group and mode `0750`, with traversal through its ancestors. See the
+[systemd group setup](services/systemd.md#administrative-socket-group).
 
 In another terminal, set `jobu_demo` to the printed directory (replace the
 example suffix below), then create a queue and a job due immediately:
