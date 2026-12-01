@@ -16,9 +16,9 @@ Levels are configured as `fatal`, `error`, `warning`, `info`, `debug1`, `debug2`
 The JSON envelope has `time` (UTC with milliseconds, or `unavailable`), `level`,
 `event`, `message`, `thread` (opaque thread identity string), and nested `fields`.
 `event` is the stable machine identifier; `message` is human text. Legacy
-`log_event()` calls still use the identifier as their message, including
-`jobud.ready`. `log_event_message()` permits independent explanatory text, used
-for inventory, maintenance, path and execution diagnostics. Formatted records
+`log_event()` calls still use the identifier as their message.
+`log_event_message()` permits independent explanatory text, used
+for readiness, inventory, maintenance, path and execution diagnostics. Formatted records
 have an empty event. Field order and English wording are not machine contracts.
 For example, after loading one queue and two future jobs:
 
@@ -49,7 +49,8 @@ policy still applies to a broken stderr pipe—keep the sink available.
 | Event | Level | Fields and interpretation |
 | --- | --- | --- |
 | `jobud.starting` | INFO | No fields; runtime startup has begun, not readiness. |
-| `jobud.ready` | INFO | No fields; listener and runtime services are ready. |
+| `jobud.configuration.loaded` | INFO | `source` (`file` or `compiled_defaults`), `config_path` when a file was loaded, and the requested `socket_path` and `socket_mode` after overrides. |
+| `jobud.ready` | INFO | The listener and runtime services are ready. Verified `socket_path`, `socket_mode`, `socket_uid`, `socket_gid` and `group_access`. Linux also reports the validated `runtime_directory_mode`. |
 | `jobud.stopped` | INFO | `exit_status`. |
 | `jobud.unsafe.root_daemon`, `jobud.unsafe.root_cli` | WARN | No fields; independent unsafe root permissions in use. |
 | `jobud.recovery.completed` | INFO if any repair count is nonzero, otherwise DBG2 | `interrupted_attempts`, `retrying_runs`, `terminal_runs`, `finished_jobs`, `inserted_successors`, `suspended_jobs`, `suspended_queues`, `repaired_timing_rows`. |
@@ -71,7 +72,7 @@ surface; see [secrets](secrets.md).
 
 Filesystem diagnostics may include approved operational paths: `resource`, `path`,
 optional `configured_path` when spelling differs, `reason`, `action`, and available
-`actual_mode`/`required_mode`, `actual_uid`/`required_uid`,
+`actual_mode`/`required_mode` (plus `alternative_mode` when two modes are accepted), `actual_uid`/`required_uid`,
 `actual_gid`/`required_gid` and `errno`. Modes are strings such as `0700`; IDs and
 errno are numeric. The path identifies the actual failing component or artifact,
 using metadata from the check rather than a later inspection. Unknown metadata
