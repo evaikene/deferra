@@ -7,6 +7,8 @@
 #include "json.hpp"
 #include "text_validation.hpp"
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -36,7 +38,6 @@ constexpr auto kFixedConfigurationKeys = std::to_array<std::string_view>({
     "database.backend",
     "database.path",
     "socket.path",
-    "socket.owner",
     "socket.mode",
     "socket.group",
     "daemon.run_as_user",
@@ -61,14 +62,31 @@ constexpr auto kFixedConfigurationKeys = std::to_array<std::string_view>({
     "logging.format",
 });
 
-auto invalid(std::optional<std::string> key = std::nullopt) -> StartupError
+auto invalid(std::string message, std::optional<std::size_t> line = std::nullopt) -> StartupError
 {
-    return {.code = "jobud.config.invalid", .key = std::move(key), .message = "Daemon configuration is invalid"};
+    return {.code = "jobud.config.invalid", .line = line, .message = std::move(message)};
 }
 
-auto safe_key(std::string_view key) -> std::optional<std::string>
+auto unknown_key(std::optional<std::size_t> line) -> StartupError
 {
-    return std::string{key}; // Call only for a recognized literal or registered attribute name.
+    return {.code = "jobud.config.unknown_key", .line = line, .message = "Unknown configuration setting"};
+}
+
+// Only fixed keys and registered attribute names may appear in diagnostic text.
+auto invalid_value(std::string_view key, std::optional<std::size_t> line) -> StartupError
+{
+    return {.code    = "jobud.config.invalid",
+            .key     = std::string{key},
+            .line    = line,
+            .message = fmt::format("Invalid value for '{}'", key)};
+}
+
+auto duplicate_key(std::string_view key, std::optional<std::size_t> line) -> StartupError
+{
+    return {.code    = "jobud.config.duplicate_key",
+            .key     = std::string{key},
+            .line    = line,
+            .message = fmt::format("Configuration setting '{}' is repeated", key)};
 }
 
 auto parse_unsigned(std::string_view value) -> std::optional<std::uint64_t>
@@ -289,15 +307,12 @@ auto parse_setting(ConfigurationInput& config, std::string_view key, std::string
             config.socket_path = std::move(*path);
         }
     }
-    else if (key == "socket.owner" || key == "socket.group" || key == "daemon.run_as_group") {
+    else if (key == "socket.group" || key == "daemon.run_as_group") {
         if (!value.empty() && !valid_name(value)) {
             return Status::Invalid;
         }
         auto name = value.empty() ? std::optional<std::string>{} : std::optional<std::string>{value};
-        if (key == "socket.owner") {
-            config.socket_owner = std::move(name);
-        }
-        else if (key == "socket.group") {
+        if (key == "socket.group") {
             config.socket_group = std::move(name);
         }
         else {
@@ -413,7 +428,7 @@ auto parse_setting(ConfigurationInput& config, std::string_view key, std::string
 
 auto lexical_error(std::string_view diagnostic) -> StartupError
 {
-    auto error = invalid();
+    auto error = invalid("Daemon configuration is invalid");
     if (!diagnostic.starts_with("line ")) {
         return error;
     }
@@ -426,20 +441,48 @@ auto lexical_error(std::string_view diagnostic) -> StartupError
     return error;
 }
 
-auto validate_rpc_budgets(ConfigurationInput& config) -> std::optional<StartupError>
+auto validate_rpc_budgets(ConfigurationInput& config, jb::core::IniFile const& ini) -> std::optional<StartupError>
 {
     auto const header = config.rpc_header_limit_bytes.value_or(kDefaultHeaderBytes);
     auto const body   = config.rpc_body_limit_bytes.value_or(kDefaultBodyBytes);
     auto const queued = config.rpc_queued_output_bytes.value_or(kDefaultQueuedOutputBytes);
 
     if (header > std::numeric_limits<std::size_t>::max() - body) {
-        return invalid(safe_key("rpc.body_limit_bytes"));
+        return invalid_value("rpc.body_limit_bytes", ini.line_number("rpc.body_limit_bytes"));
     }
     config.rpc_read_buffer_capacity = header + body;
     if (queued < config.rpc_read_buffer_capacity) {
-        return invalid(safe_key("rpc.queued_output_bytes"));
+        auto line = ini.line_number("rpc.queued_output_bytes");
+        if (!line) {
+            // A defaulted output budget has no directive. Point to a single explicit limit if it caused the conflict.
+            auto const header_line = ini.line_number("rpc.header_limit_bytes");
+            auto const body_line   = ini.line_number("rpc.body_limit_bytes");
+            if (!header_line || !body_line) {
+                line = header_line ? header_line : body_line;
+            }
+        }
+        return StartupError{.code    = "jobud.config.invalid",
+                            .key     = "rpc.queued_output_bytes",
+                            .line    = line,
+                            .message = "'rpc.queued_output_bytes' must cover 'rpc.header_limit_bytes' plus "
+                                       "'rpc.body_limit_bytes'"};
     }
     return std::nullopt;
+}
+
+auto invalid_defaults(jb::core::JsonValue const&         document,
+                      jb::jobu::AttributeRegistry const& registry,
+                      jb::core::IniFile const&           ini) -> StartupError
+{
+    // Reuse the registry decoder on individual entries only after the full defaults object fails.
+    for (auto const& [name, value] : document.as_object()) {
+        auto const entry = jb::core::JsonValue{.data = jb::core::JsonValue::Object{{name, value}}};
+        if (!jb::jobu::attribute_set_from_json(entry, registry, jb::jobu::AttributeScope::DaemonDefault)) {
+            auto const key = fmt::format("defaults.{}", name);
+            return invalid_value(key, ini.line_number(key));
+        }
+    }
+    return invalid("Daemon attribute defaults are incompatible");
 }
 
 } // anonymous namespace
@@ -451,9 +494,15 @@ auto fixed_configuration_keys() -> std::span<std::string_view const>
 
 auto parse_configuration_text(std::string_view text) -> ConfigurationResult
 {
-    if (text.size() > kMaximumConfigurationBytes || text.find('\0') != std::string_view::npos ||
-        !jb::core::is_valid_utf8(text)) {
-        return ConfigurationResult::failure(invalid());
+    if (text.size() > kMaximumConfigurationBytes) {
+        return ConfigurationResult::failure(invalid("Daemon configuration file exceeds the size limit"));
+    }
+    if (auto const nul = text.find('\0'); nul != std::string_view::npos) {
+        auto const line = static_cast<std::size_t>(std::ranges::count(text.substr(0, nul), '\n')) + 1U;
+        return ConfigurationResult::failure(invalid("Daemon configuration contains an embedded NUL", line));
+    }
+    if (!jb::core::is_valid_utf8(text)) {
+        return ConfigurationResult::failure(invalid("Daemon configuration is not valid UTF-8"));
     }
 
     auto ini = jb::core::IniFile::from_text(text);
@@ -465,24 +514,22 @@ auto parse_configuration_text(std::string_view text) -> ConfigurationResult
     jb::core::JsonValue::Object         default_json;
     jb::jobu::StandardAttributeRegistry registry;
     for (auto const& [key, values] : ini) {
+        auto const line = ini.line_number(key);
         if (key.starts_with("defaults.")) {
             auto const  attribute_name = std::string_view{key}.substr(sizeof("defaults.") - 1U);
             auto const* definition     = registry.find(attribute_name);
             if (definition == nullptr) {
-                return ConfigurationResult::failure(
-                    {.code = "jobud.config.unknown_key", .message = "Daemon configuration key is unknown"});
+                return ConfigurationResult::failure(unknown_key(line));
             }
             if (!definition->scopes.test(jb::jobu::AttributeScope::DaemonDefault)) {
-                return ConfigurationResult::failure(invalid(safe_key(key)));
+                return ConfigurationResult::failure(invalid_value(key, line));
             }
             if (values.size() != 1U) {
-                return ConfigurationResult::failure({.code    = "jobud.config.duplicate_key",
-                                                     .key     = safe_key(key),
-                                                     .message = "Daemon configuration key is repeated"});
+                return ConfigurationResult::failure(duplicate_key(key, ini.line_number(key, 1)));
             }
             auto parsed = jb::core::parse_json(values.front());
             if (!parsed) {
-                return ConfigurationResult::failure(invalid(safe_key(key)));
+                return ConfigurationResult::failure(invalid_value(key, line));
             }
             default_json.emplace(std::string{attribute_name}, std::move(parsed).value());
             continue;
@@ -492,33 +539,30 @@ auto parse_configuration_text(std::string_view text) -> ConfigurationResult
             case SettingStatus::Accepted:
                 break;
             case SettingStatus::Invalid:
-                return ConfigurationResult::failure(invalid(safe_key(key)));
+                return ConfigurationResult::failure(invalid_value(key, line));
             case SettingStatus::Unknown:
-                return ConfigurationResult::failure(
-                    {.code = "jobud.config.unknown_key", .message = "Daemon configuration key is unknown"});
+                return ConfigurationResult::failure(unknown_key(line));
         }
         if (values.size() != 1U) {
-            return ConfigurationResult::failure({.code    = "jobud.config.duplicate_key",
-                                                 .key     = safe_key(key),
-                                                 .message = "Daemon configuration key is repeated"});
+            return ConfigurationResult::failure(duplicate_key(key, ini.line_number(key, 1)));
+        }
+        if (line) {
+            config.setting_lines.emplace(key, *line);
         }
     }
 
     // Decode the entire partial layer before materializing it. This validates interactions among supplied defaults
     // without replacing the inherited built-ins or storing a complete job snapshot as daemon policy.
-    auto decoded = jb::jobu::attribute_set_from_json(jb::core::JsonValue{.data = std::move(default_json)},
-                                                     registry,
-                                                     jb::jobu::AttributeScope::DaemonDefault);
+    auto const defaults = jb::core::JsonValue{.data = std::move(default_json)};
+    auto       decoded = jb::jobu::attribute_set_from_json(defaults, registry, jb::jobu::AttributeScope::DaemonDefault);
     if (!decoded) {
-        return ConfigurationResult::failure(
-            {.code = "jobud.config.invalid", .message = "Daemon attribute defaults are invalid"});
+        return ConfigurationResult::failure(invalid_defaults(defaults, registry, ini));
     }
     config.daemon_defaults = std::move(decoded).value();
     if (!jb::jobu::materialize_attributes(registry, config.daemon_defaults, {}, {})) {
-        return ConfigurationResult::failure(
-            {.code = "jobud.config.invalid", .message = "Daemon attribute defaults are incompatible"});
+        return ConfigurationResult::failure(invalid("Daemon attribute defaults are incompatible"));
     }
-    if (auto budget_error = validate_rpc_budgets(config)) {
+    if (auto budget_error = validate_rpc_budgets(config, ini)) {
         return ConfigurationResult::failure(std::move(*budget_error));
     }
 

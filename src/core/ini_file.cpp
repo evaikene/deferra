@@ -146,6 +146,15 @@ auto IniFile::find(std::string_view key) const -> const_iterator
     return _values.find(std::string{key});
 }
 
+auto IniFile::line_number(std::string_view key, std::size_t occurrence) const -> std::optional<std::size_t>
+{
+    auto const entry = _line_numbers.find(key);
+    if (entry == _line_numbers.end() || occurrence >= entry->second.size()) {
+        return std::nullopt;
+    }
+    return entry->second[occurrence];
+}
+
 auto IniFile::values(std::string_view key) const -> std::vector<std::string> const*
 {
     auto const it = find(key);
@@ -321,7 +330,9 @@ auto IniFile::parse_text(std::string_view text) -> void
             return;
         }
 
-        _values[std::string{parsed.key}].emplace_back(parsed.value);
+        auto entry = _values.try_emplace(std::string{parsed.key}).first;
+        entry->second.emplace_back(parsed.value);
+        _line_numbers[entry->first].push_back(line_number);
     }
 }
 

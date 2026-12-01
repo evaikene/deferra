@@ -55,7 +55,7 @@ configuration or binaries; installation does not activate or restart services.
 
 First follow the [home-prefix installation](installation.md#macos-developer-installation).
 Run as your ordinary user, with the default mode-0600 socket. Leave run-as and
-socket-owner/group overrides unset and both unsafe root permissions false.
+socket group overrides unset and both unsafe root permissions false.
 No service manager starts, restarts or stops this developer instance for you.
 
 The Runtime install creates missing normal `etc`/`var` directories with mode
@@ -308,7 +308,7 @@ retain checkpointed wait and become partial; downtime is not charged. See
 
 | Symptom/code | What to inspect and required condition |
 | --- | --- |
-| `jobud.config.invalid`, `unknown_key`, `duplicate_key` | Check the selected file against the reference for spelling, grammar, ranges and cross-field constraints. Current command-line diagnostics report a fixed message/code, not rejected values or a full configuration dump. |
+| `jobud.config.invalid`, `unknown_key`, `duplicate_key` | Use the reported file and line to check syntax and setting values. For file-wide errors, check the named file. For an invalid command-line override, check the named flag. |
 | `jobud.config.read_failed` | Check the selected file exists, is readable under the invocation identity, and has protected owners/parents. Explicit config is required to exist. |
 | Linux `jobud.privilege.root_disallowed`, `drop_failed` | Use the dedicated account or a valid non-root run-as target; privilege verification must finish before resources are admitted. |
 | Linux `jobud.path.unsafe`, `jobud.path.inspect_failed` | Inspect `resource`, the exact failing `path`, fixed `reason`, observed/required metadata and `action`. A missing custom-path ancestor needs provisioning; a wrong leaf mode or owner needs the specific correction described. Preserve collisions; do not recursively chmod/chown a supplied tree. |

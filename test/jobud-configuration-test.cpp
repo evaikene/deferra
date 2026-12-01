@@ -34,7 +34,6 @@ TEST_CASE("daemon configuration retains supplied values and accepts the full key
     auto text  = std::string{"database.backend = sqlite\n"
                              "database.path = /var/lib/jobu/jobu.sqlite3\n"
                              "socket.path = /run/jobu/jobud.sock\n"
-                             "socket.owner = jobu\n"
                              "socket.mode = 0660\n"
                              "socket.group = operators\n"
                              "daemon.run_as_user = jobu\n"
@@ -68,7 +67,6 @@ TEST_CASE("daemon configuration retains supplied values and accepts the full key
     CHECK(parsed->database_backend == DatabaseBackend::Sqlite);
     CHECK(parsed->database_path == "/var/lib/jobu/jobu.sqlite3");
     CHECK(parsed->socket_path == "/run/jobu/jobud.sock");
-    CHECK(parsed->socket_owner == "jobu");
     CHECK(parsed->socket_mode == 0660U);
     CHECK(parsed->socket_group == "operators");
     CHECK(parsed->run_as_user == "jobu");
@@ -107,25 +105,39 @@ TEST_CASE("daemon configuration keeps omissions distinct from explicit false and
     CHECK(empty->rpc_read_buffer_capacity == 1'064'960U);
 
     auto explicit_values = parse_configuration_text("daemon.allow_root = 0\n"
-                                                    "history.default_retention = 0\n"
-                                                    "socket.owner = \n");
+                                                    "history.default_retention = 0\n");
     REQUIRE(explicit_values);
     CHECK(explicit_values->allow_root_daemon == false);
     CHECK(explicit_values->default_retention == std::chrono::seconds::zero());
-    CHECK_FALSE(explicit_values->socket_owner);
+}
+
+TEST_CASE("daemon configuration reports the line of an unknown setting", "[jobud][configuration]")
+{
+    for (auto const* setting : {"unknown.option = secret-value",
+                                "defaults.unknown = secret-value",
+                                "socket.owner = jobu",
+                                "socket.owner ="}) {
+        CAPTURE(setting);
+        auto const error = failure(std::string{"# comment\n\n"} + setting);
+        CHECK(error.code == "jobud.config.unknown_key");
+        CHECK(error.line == 3U);
+        CHECK_FALSE(error.key);
+        CHECK(error.message == "Unknown configuration setting");
+    }
 }
 
 TEST_CASE("daemon configuration rejects malformed grammar and unsafe text", "[jobud][configuration]")
 {
     CHECK(failure("[daemon]\n").line == 1U);
     CHECK(failure("include = other.ini\n").line == 1U);
-    CHECK(failure("socket.path = /run/jobu.sock\nsocket.path = /run/other.sock\n").code ==
-          "jobud.config.duplicate_key");
-    CHECK(failure("defaults.retry.mode = '\"blocking\"'\ndefaults.retry.mode = '\"reschedule\"'\n").code ==
-          "jobud.config.duplicate_key");
-    CHECK(failure("unknown.option = value\n").code == "jobud.config.unknown_key");
-    CHECK_FALSE(failure("unknown.option = value\n").key);
-    CHECK(failure("defaults.unknown = 3\n").code == "jobud.config.unknown_key");
+    auto const duplicate = failure("socket.path = /run/jobu.sock\n\nsocket.path = /run/other.sock\n");
+    CHECK(duplicate.code == "jobud.config.duplicate_key");
+    CHECK(duplicate.line == 3U);
+    CHECK(duplicate.message == "Configuration setting 'socket.path' is repeated");
+    auto const duplicate_default =
+        failure("defaults.retry.mode = '\"blocking\"'\ndefaults.retry.mode = '\"reschedule\"'\n");
+    CHECK(duplicate_default.code == "jobud.config.duplicate_key");
+    CHECK(duplicate_default.line == 2U);
 
     auto const nul =
         std::string{"logging.level = info\0secret = yes", sizeof("logging.level = info\0secret = yes") - 1U};
@@ -154,6 +166,11 @@ TEST_CASE("daemon configuration accepts the explicit boolean vocabulary", "[jobu
         CAPTURE(value);
         CHECK(failure(std::string{"cli.allow_root = '"} + value + "'\n").key == "cli.allow_root");
     }
+
+    auto const typo = failure("# Comment\ncli.allow_root = fals\n");
+    CHECK(typo.code == "jobud.config.invalid");
+    CHECK(typo.line == 2U);
+    CHECK(typo.message == "Invalid value for 'cli.allow_root'");
 }
 
 TEST_CASE("daemon configuration checks numbers paths and timezone", "[jobud][configuration]")
@@ -253,12 +270,19 @@ TEST_CASE("daemon configuration accepts inclusive limits and rejects adjacent va
 TEST_CASE("daemon configuration enforces registry defaults and RPC budgets", "[jobud][configuration]")
 {
     CHECK(failure("defaults.retry.mode = block\n").code == "jobud.config.invalid");
-    CHECK(failure("defaults.retry.initial_delay = 2000\ndefaults.retry.max_delay = 1000\n").code ==
-          "jobud.config.invalid");
-    CHECK(failure("defaults.retry.max_delay = -1\n").code == "jobud.config.invalid");
+    auto const conflict = failure("defaults.retry.initial_delay = 2000\ndefaults.retry.max_delay = 1000\n");
+    CHECK(conflict.code == "jobud.config.invalid");
+    CHECK_FALSE(conflict.line);
+    CHECK(conflict.message == "Daemon attribute defaults are incompatible");
+    auto const invalid_default = failure("# Comment\ndefaults.retry.max_delay = -1\n");
+    CHECK(invalid_default.code == "jobud.config.invalid");
+    CHECK(invalid_default.line == 2U);
+    CHECK(invalid_default.message == "Invalid value for 'defaults.retry.max_delay'");
     CHECK(failure("defaults.retry.initial_delay = 30s\n").code == "jobud.config.invalid");
     CHECK(failure("rpc.body_limit_bytes = 16m\n").key == "rpc.queued_output_bytes");
-    CHECK(failure("rpc.header_limit_bytes = 64k\nrpc.queued_output_bytes = 1m\n").key == "rpc.queued_output_bytes");
+    auto const output_budget = failure("rpc.header_limit_bytes = 64k\nrpc.queued_output_bytes = 1m\n");
+    CHECK(output_budget.key == "rpc.queued_output_bytes");
+    CHECK(output_budget.line == 2U);
     CHECK(failure("rpc.max_batch_entries = 65\n").key == "rpc.max_batch_entries");
     CHECK(failure("rpc.max_connections = 0\n").key == "rpc.max_connections");
     CHECK(failure("history.batch_size = 1001\n").key == "history.batch_size");

@@ -61,7 +61,9 @@
 #include "event_loop_types.hpp"
 #include "utils.hpp"
 
+#include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -126,6 +128,10 @@ public:
     /// Finds `key` and returns `end()` when it does not exist.
     auto find(std::string_view key) const -> const_iterator;
 
+    /// Returns the one-based line of `key`'s zero-based occurrence in text passed to `from_text()`.
+    /// Returns std::nullopt for missing occurrences and configurations parsed from files.
+    auto line_number(std::string_view key, std::size_t occurrence = 0) const -> std::optional<std::size_t>;
+
     /// Returns all values for `key` in file order, or nullptr when the key is missing.
     auto values(std::string_view key) const -> std::vector<std::string> const*;
 
@@ -169,8 +175,9 @@ private:
     auto parse(std::filesystem::path const& path, std::vector<std::filesystem::path>& include_stack) -> bool;
     auto parse_text(std::string_view text) -> void;
 
-    map_type    _values;
-    std::string _error;
+    map_type                                                     _values;
+    std::map<std::string, std::vector<std::size_t>, std::less<>> _line_numbers;
+    std::string                                                  _error;
 };
 
 } // namespace jb::core

@@ -423,6 +423,14 @@ auto path_failure_text(PathFailure const& failure) -> std::string
     return fmt::format("{} Action: {} ({})", formatted.message, formatted.action, safe_line(failure.error.code));
 }
 
+auto configuration_error_text(std::filesystem::path const& path,
+                              std::optional<std::size_t>   line,
+                              std::string_view             message) -> std::string
+{
+    auto const location = safe_line(path.string());
+    return line ? fmt::format("{}:{}: {}", location, *line, message) : fmt::format("{}: {}", location, message);
+}
+
 void log_path_failure(std::string_view subsystem, PathFailure const& failure, std::source_location location)
 {
     auto const                      formatted = format_path_failure(subsystem, failure);

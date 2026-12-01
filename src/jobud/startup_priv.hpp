@@ -58,7 +58,6 @@ struct StartupOptions {
     bool                                 allow_root_daemon{false};
     std::optional<std::string>           run_as_user;
     std::optional<std::string>           run_as_group;
-    std::optional<std::string>           socket_owner;
     std::optional<std::string>           socket_group;
     std::uint16_t                        socket_mode{0600U};
     std::optional<std::string>           http_proxy;
@@ -93,6 +92,10 @@ struct StartupOptions {
     -> jb::core::Result<StartupOptions, StartupError>;
 /// Checks supplied account names without changing identity or opening daemon resources.
 [[nodiscard]] auto validate_readonly_accounts(StartupOptions const& options) -> jb::core::Result<void, StartupError>;
+/// Formats a validation error for a resolved setting using its file or command-line origin when known.
+[[nodiscard]] auto startup_setting_error_text(StartupError const&        error,
+                                              LoadedConfiguration const& loaded,
+                                              StartupArguments const&    arguments) -> std::string;
 [[nodiscard]] auto scheduler_options(StartupOptions const& startup) -> jb::jobu::SchedulerOptions;
 
 } // namespace jb::jobud::detail

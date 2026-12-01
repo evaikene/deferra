@@ -92,11 +92,17 @@ TEST_CASE("INI text and file parsing share the same key and value grammar", "[co
     auto const text_entries = IniFile::map_type{from_text.begin(), from_text.end()};
     CHECK(text_entries == file_entries);
     CHECK(from_text.value("queue.priority") == "high");
+    CHECK(from_text.line_number("queue.priority") == 3U);
+    CHECK(from_text.line_number("queue.priority", 1) == 4U);
+    CHECK_FALSE(from_text.line_number("queue.priority", 2));
+    CHECK_FALSE(from_file.line_number("queue.priority"));
+    CHECK_FALSE(from_text.line_number("missing"));
     CHECK(from_text.value("quoted") == "  keep spaces  ");
     CHECK(from_text.value("inline") == "value # kept verbatim");
 
     source.assign(source.size(), 'x');
     CHECK(from_text.value("last") == "no final newline");
+    CHECK(from_text.line_number("last") == 8U);
 }
 
 TEST_CASE("INI text parsing rejects malformed lines without echoing values", "[core][ini]")

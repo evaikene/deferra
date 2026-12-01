@@ -58,6 +58,10 @@ Reinstallation updates this guide and the example, but never opens, replaces or
 changes the active INI, database/sidecars, endpoint locks or sockets. Review new
 example settings manually; there is no automatic configuration merge.
 
+An active `socket.owner` directive now causes startup to fail, even if its
+value is empty. Remove the directive when upgrading, then run the
+`--check-config` command above before restarting.
+
 `DESTDIR` stages installation only. `cmake --install --prefix` and relocating a
 TGZ change installation destinations; they do not rewrite compiled defaults or
 the paths above. No-argument startup applies at the configured prefix. At a

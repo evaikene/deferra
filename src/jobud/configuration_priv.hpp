@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -17,8 +19,9 @@
 
 namespace jb::jobud::detail {
 
-/// Syntax diagnostics own only fixed text and recognized keys. Filesystem failures may additionally
-/// own approved path/metadata context, never configuration contents or rejected values.
+/// Configuration diagnostics may include recognized keys and a source location.
+/// Filesystem failures may also include approved path metadata.
+/// Diagnostic messages exclude configuration contents and rejected values.
 struct StartupError {
     std::string                code;
     std::optional<std::string> key;
@@ -41,7 +44,6 @@ struct ConfigurationInput {
     std::optional<DatabaseBackend>       database_backend;
     std::optional<std::filesystem::path> database_path;
     std::optional<std::filesystem::path> socket_path;
-    std::optional<std::string>           socket_owner;
     std::optional<std::uint16_t>         socket_mode;
     std::optional<std::string>           socket_group;
     std::optional<std::string>           run_as_user;
@@ -68,6 +70,9 @@ struct ConfigurationInput {
     jb::jobu::AttributeSet               daemon_defaults;
     /// A full permitted input frame fits in the accepted socket's read buffer.
     std::size_t                          rpc_read_buffer_capacity{0};
+
+    /// Source lines for fixed settings. This retains recognized names and line numbers only.
+    std::map<std::string, std::size_t, std::less<>> setting_lines;
 };
 
 /// Process-lifetime inventory of accepted fixed keys, excluding registry-driven defaults.*.

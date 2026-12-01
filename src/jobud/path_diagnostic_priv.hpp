@@ -2,6 +2,7 @@
 
 #include "error.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -73,6 +74,11 @@ struct FormattedPathFailure {
 /// One safe stderr line without its trailing newline, including code and corrective advice.
 /// Controls and malformed UTF-8 are escaped before the logger exists.
 [[nodiscard]] auto path_failure_text(PathFailure const& failure) -> std::string;
+
+/// Prefixes a configuration message with an escaped path and the one-based source line when known.
+[[nodiscard]] auto configuration_error_text(std::filesystem::path const& path,
+                                            std::optional<std::size_t>   line,
+                                            std::string_view             message) -> std::string;
 
 /// Emits jobud.failed with an independent human message and safe typed fields.
 void log_path_failure(std::string_view     subsystem,
