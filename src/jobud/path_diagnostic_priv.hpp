@@ -55,6 +55,12 @@ struct PathFailure {
     std::optional<PathDiagnostic> diagnostic;
 };
 
+/// Formats permission bits in octal, with a leading zero for ordinary modes.
+[[nodiscard]] auto mode_text(unsigned mode) -> std::string;
+
+/// Escapes controls and malformed UTF-8 before including user-controlled paths in diagnostics.
+[[nodiscard]] auto safe_line(std::string_view text) -> std::string;
+
 /// Copies native stat mode/identity values; does not inspect the filesystem or read errno.
 void set_path_metadata(PathDiagnostic& diagnostic, unsigned native_mode, std::uint64_t uid, std::uint64_t gid);
 

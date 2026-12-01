@@ -1243,7 +1243,7 @@ TEST_CASE("Configured daemon filters maintenance and preserves lifecycle logs in
         }
         remaining.remove_prefix(end + 1);
     }
-    auto expected = std::vector<std::string>{"jobud.starting"};
+    auto expected = std::vector<std::string>{"jobud.starting", "jobud.configuration.loaded"};
 #ifdef __linux__
     if (::geteuid() == 0) {
         expected.emplace_back("jobud.unsafe.root_daemon");

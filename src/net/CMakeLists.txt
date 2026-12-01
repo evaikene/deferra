@@ -14,6 +14,7 @@ set(HDRS
 set(PRIV_HDRS
     http_capture_priv.hpp
     http_validation_priv.hpp
+    listener_setup_priv.hpp
     local_server_priv.hpp
     local_socket_priv.hpp
     tcp_socket_priv.hpp

@@ -38,10 +38,12 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
-#include <span>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <sys/stat.h>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -58,6 +60,25 @@ void log_startup_failure(std::string_view subsystem, jb::core::Error const& erro
 void log_startup_failure(std::string_view subsystem, jb::jobud::detail::PathFailure const& failure)
 {
     jb::jobud::detail::log_path_failure(subsystem, failure);
+}
+
+void log_configuration(jb::jobud::detail::StartupOptions const&    options,
+                       std::optional<std::filesystem::path> const& source)
+{
+    using namespace jb::core;
+    using namespace jb::jobud::detail;
+    auto const path   = safe_line(options.socket_path.string());
+    auto const mode   = mode_text(options.socket_mode);
+    auto const config = source ? safe_line(source->string()) : std::string{};
+    auto       fields = std::vector<LogField>{
+        LogField{.name = "source",      .value = std::string_view{source ? "file" : "compiled_defaults"}},
+        LogField{.name = "socket_path", .value = std::string_view{path}                                 },
+        LogField{.name = "socket_mode", .value = std::string_view{mode}                                 }
+    };
+    if (source) {
+        fields.push_back({.name = "config_path", .value = std::string_view{config}});
+    }
+    log_event(LogLevel::Info, "jobud.configuration.loaded", fields);
 }
 
 void print_help(jb::jobud::detail::CompiledPaths const& paths)
@@ -161,6 +182,7 @@ auto main(int argc, char* argv[]) -> int
     // The installed sink outlives every worker and the relay itself, including destructor fallback logs.
     jb::jobud::detail::DaemonLogScope logging{startup.logging_format, startup.logging_level};
     log_event(LogLevel::Info, "jobud.starting");
+    log_configuration(startup, loaded->source_path);
 
     // The relay precedes Application and every worker-capable dependency. Its checked retirement
     // follows their complete scope teardown, including every early startup return.
@@ -262,10 +284,12 @@ auto main(int argc, char* argv[]) -> int
 #endif
         auto                                    listener_options = jb::net::LocalServerOptions{};
         jb::jobud::detail::EndpointGuard const* endpoint_guard{};
+        std::optional<unsigned>                 runtime_directory_mode;
         listener_options.permissions = static_cast<std::filesystem::perms>(effective_startup.socket_mode);
 #ifdef __linux__
         listener_options.group_id = prepared->runtime_group;
         endpoint_guard            = &*endpoint;
+        runtime_directory_mode    = prepared->runtime_mode;
 #endif
         Application               app{0, nullptr};
         SystemTimeSource          time_source;
@@ -288,7 +312,8 @@ auto main(int argc, char* argv[]) -> int
                                                  effective_startup,
                                                  std::move(should_stop),
                                                  listener_options,
-                                                 endpoint_guard};
+                                                 endpoint_guard,
+                                                 runtime_directory_mode};
 #if defined(__linux__) || defined(__APPLE__)
         auto attached = relay->attach(*app.event_loop(), [&runtime] { runtime.request_stop(); });
         if (!attached) {

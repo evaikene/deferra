@@ -1,4 +1,5 @@
 #include "application.hpp"
+#include "listener_setup_priv.hpp"
 #include "local_server.hpp"
 #include "local_server_setup_hooks.hpp"
 #include "support/temporary_directory.hpp"
@@ -21,6 +22,9 @@ namespace {
 struct SetupScenario {
     std::filesystem::path path;
     gid_t                 group{};
+    bool                  wrong_uid{false};
+    bool                  fail_permissions{false};
+    bool                  fail_listen{false};
     bool                  fail_group{false};
     bool                  skip_group{false};
     bool                  skip_permissions{false};
@@ -42,6 +46,16 @@ auto descriptor_count() -> std::size_t
 
 namespace jb::test {
 
+auto local_server_inspect(std::filesystem::path const& path, struct stat& metadata) -> int
+{
+    auto const result = ::lstat(path.c_str(), &metadata);
+    if (result == 0 && scenario.wrong_uid && scenario.permissions_applied) {
+        // Simulate incorrect ownership at verification without requiring a privileged chown.
+        metadata.st_uid ^= 1U;
+    }
+    return result;
+}
+
 auto local_server_group(std::filesystem::path const& path, gid_t group) -> int
 {
     CHECK_FALSE(scenario.permissions_applied);
@@ -59,6 +73,10 @@ auto local_server_group(std::filesystem::path const& path, gid_t group) -> int
 
 auto local_server_permissions(std::filesystem::path const& path, mode_t mode) -> int
 {
+    if (scenario.fail_permissions) {
+        errno = EPERM;
+        return -1;
+    }
     if (scenario.skip_permissions) {
         return 0;
     }
@@ -79,6 +97,7 @@ auto local_server_listen(int descriptor, int backlog) -> int
     CHECK(scenario.permissions_applied);
     struct stat metadata{};
     REQUIRE(::lstat(scenario.path.c_str(), &metadata) == 0);
+    CHECK(metadata.st_uid == ::geteuid());
     CHECK(metadata.st_gid == scenario.group);
     CHECK((metadata.st_mode & 07777) == 0660);
 
@@ -94,6 +113,10 @@ auto local_server_listen(int descriptor, int backlog) -> int
     static_cast<void>(::close(probe));
     CHECK(result == -1);
     CHECK(error == ECONNREFUSED);
+    if (scenario.fail_listen) {
+        errno = EIO;
+        return -1;
+    }
     return ::listen(descriptor, backlog);
 }
 
@@ -108,13 +131,16 @@ TEST_CASE("Listener verifies group and mode before the native listen call", "[ne
     auto                 options = jb::net::LocalServerOptions{};
     options.group_id             = scenario.group;
     options.permissions          = static_cast<std::filesystem::perms>(0660);
-    REQUIRE(server.listen(scenario.path, options));
+    auto const previous_mask     = ::umask(0077);
+    auto const listening         = server.listen(scenario.path, options);
+    ::umask(previous_mask);
+    REQUIRE(listening);
     CHECK(scenario.listen_calls == 1);
     server.close();
     CHECK_FALSE(std::filesystem::exists(scenario.path));
 }
 
-TEST_CASE("Listener ownership failures do not listen or leak their bound descriptor", "[net][local-server][ownership]")
+TEST_CASE("Listener setup failures report the operation and release owned resources", "[net][local-server][ownership]")
 {
     jb::core::Application        app{0, nullptr};
     jb::test::TemporaryDirectory directory;
@@ -122,9 +148,26 @@ TEST_CASE("Listener ownership failures do not listen or leak their bound descrip
     auto options        = jb::net::LocalServerOptions{};
     options.group_id    = scenario.group;
     options.permissions = std::filesystem::perms::none;
+    std::string_view expected_operation = "verify_metadata";
     SECTION("group assignment failure")
     {
         scenario.fail_group = true;
+        expected_operation  = "set_group";
+    }
+    SECTION("permission syscall failure")
+    {
+        scenario.fail_permissions = true;
+        expected_operation        = "chmod";
+    }
+    SECTION("incorrect owner")
+    {
+        scenario.wrong_uid = true;
+    }
+    SECTION("native listen failure after verification")
+    {
+        scenario.fail_listen = true;
+        options.permissions  = static_cast<std::filesystem::perms>(0660);
+        expected_operation   = "listen";
     }
     SECTION("unapplied group")
     {
@@ -141,9 +184,11 @@ TEST_CASE("Listener ownership failures do not listen or leak their bound descrip
     }
     auto const           descriptors = descriptor_count();
     jb::net::LocalServer server;
-    REQUIRE_FALSE(server.listen(scenario.path, options));
+    jb::net::detail::ListenerSetup setup;
+    REQUIRE_FALSE(setup.listen(server, scenario.path, options));
+    CHECK(setup.operation == expected_operation);
     CHECK_FALSE(server.is_listening());
-    CHECK(scenario.listen_calls == 0);
+    CHECK(scenario.listen_calls == (scenario.fail_listen ? 1U : 0U));
     CHECK(descriptor_count() == descriptors);
     if (scenario.replace_path) {
         CHECK(std::filesystem::is_symlink(scenario.path));
