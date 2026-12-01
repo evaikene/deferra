@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <chrono>
@@ -144,20 +145,110 @@ auto provisioned(char const* variable) -> std::string
     return value;
 }
 
-auto probe_as(Application& app, std::string const& account, std::filesystem::path const& socket) -> int
+auto run_probe(Application& app, std::vector<std::string> arguments) -> int
 {
     Process                    process;
     std::optional<ProcessExit> exit;
     process.finished.connect(&app, [&](ProcessExit const& value) { exit = value; });
-    REQUIRE(process.start({
-        .executable = JOBUD_ENDPOINT_TEST_HELPER,
-        .arguments  = {account, socket.string()},
-        .timeout    = 5s
-    }));
+    REQUIRE(
+        process.start({.executable = JOBUD_ENDPOINT_TEST_HELPER, .arguments = std::move(arguments), .timeout = 5s}));
     until(app, [&] { return exit.has_value(); });
     REQUIRE(exit->kind == ProcessExitKind::Exited);
     REQUIRE(exit->exit_code);
     return *exit->exit_code;
+}
+
+void check_socket_events(std::string const&                          log,
+                         std::filesystem::path const&                socket,
+                         std::optional<std::filesystem::path> const& config,
+                         std::string_view                            mode)
+{
+    auto const bound        = metadata(socket);
+    auto const group_access = mode == "0660";
+    auto const requested    = event_fields(log, "json", "jobud.configuration.loaded");
+    CHECK(requested.at("source").as_string() == (config ? "file" : "compiled_defaults"));
+    CHECK(requested.at("socket_path").as_string() == socket.string());
+    CHECK(requested.at("socket_mode").as_string() == mode);
+    if (config) {
+        CHECK(requested.at("config_path").as_string() == config->string());
+    }
+    else {
+        CHECK_FALSE(requested.contains("config_path"));
+    }
+
+    auto const ready = event_fields(log, "json", "jobud.ready");
+    CHECK(S_ISSOCK(bound.st_mode));
+    CHECK(bound.st_uid == ::geteuid());
+    CHECK(bound.st_gid == ::getegid());
+    CHECK((bound.st_mode & 07777) == (group_access ? 0660 : 0600));
+    CHECK(ready.at("socket_path").as_string() == socket.string());
+    CHECK(ready.at("socket_mode").as_string() == mode);
+    CHECK(ready.at("socket_uid").as_uint() == bound.st_uid);
+    CHECK(ready.at("socket_gid").as_uint() == bound.st_gid);
+    CHECK(ready.at("runtime_directory_mode").as_string() == "0750");
+    CHECK(ready.at("group_access").as_bool() == group_access);
+}
+
+void write_private_config(std::filesystem::path const& path, std::string_view contents)
+{
+    std::ofstream output{path};
+    output << contents;
+    output.close();
+    REQUIRE(output);
+    REQUIRE(::chmod(path.c_str(), 0600) == 0);
+}
+
+void provision_directory(std::filesystem::path const& path, mode_t mode)
+{
+    REQUIRE(std::filesystem::create_directory(path));
+    REQUIRE(::chmod(path.c_str(), mode) == 0);
+}
+
+void check_daemon_umask(Daemon const& daemon)
+{
+    REQUIRE(daemon.process->process_id());
+    std::ifstream status{fmt::format("/proc/{}/status", *daemon.process->process_id())};
+    std::string   line;
+    while (std::getline(status, line)) {
+        if (line.starts_with("Umask:")) {
+            CHECK(line.substr(line.find_first_not_of(" \t", 6)) == "0077");
+            return;
+        }
+    }
+    FAIL("Missing Umask in live daemon status");
+}
+
+void check_private_file(std::filesystem::path const& path)
+{
+    CAPTURE(path);
+    auto const file = metadata(path);
+    CHECK(S_ISREG(file.st_mode));
+    CHECK((file.st_mode & 07777) == 0600);
+    CHECK(file.st_uid == ::geteuid());
+}
+
+auto rejected_group_start(Application& app, std::filesystem::path const& root) -> JsonValue::Object
+{
+    auto const runtime = root / "runtime";
+    auto const socket  = runtime / "daemon.sock";
+    auto const before  = metadata(runtime);
+
+    Daemon daemon{app};
+    daemon.launch(root / "state" / "jobs.db", socket, root / "daemon.ini");
+    daemon.failed("jobud.path.unsafe");
+    CHECK(std::filesystem::is_empty(runtime));
+
+    auto const after = metadata(runtime);
+    CHECK(after.st_dev == before.st_dev);
+    CHECK(after.st_ino == before.st_ino);
+    CHECK(after.st_mode == before.st_mode);
+    CHECK(after.st_uid == before.st_uid);
+    CHECK(after.st_gid == before.st_gid);
+
+    auto fields = event_fields(daemon.log, "json", "jobud.failed");
+    CHECK(fields.at("resource").as_string() == "runtime_directory");
+    CHECK(fields.at("path").as_string() == runtime.string());
+    return fields;
 }
 
 } // namespace
@@ -183,27 +274,62 @@ TEST_CASE("Daemon reports requested and observed socket access in a provisioned 
     Daemon daemon{app};
     daemon.launch(directory.path() / "state" / "jobs.db", socket, config);
     daemon.ready();
-    auto const bound     = metadata(socket);
-    auto const requested = event_fields(daemon.log, "json", "jobud.configuration.loaded");
-    CHECK(requested.at("source").as_string() == (config ? "file" : "compiled_defaults"));
-    CHECK(requested.at("socket_path").as_string() == socket.string());
-    CHECK(requested.at("socket_mode").as_string() == mode);
-    if (config) {
-        CHECK(requested.at("config_path").as_string() == config->string());
-    }
-    else {
-        CHECK_FALSE(requested.contains("config_path"));
-    }
-
-    auto const ready = event_fields(daemon.log, "json", "jobud.ready");
-    CHECK((bound.st_mode & 07777) == (group_access ? 0660 : 0600));
-    CHECK(ready.at("socket_path").as_string() == socket.string());
-    CHECK(ready.at("socket_mode").as_string() == mode);
-    CHECK(ready.at("socket_uid").as_uint() == bound.st_uid);
-    CHECK(ready.at("socket_gid").as_uint() == bound.st_gid);
-    CHECK(ready.at("runtime_directory_mode").as_string() == "0750");
-    CHECK(ready.at("group_access").as_bool() == group_access);
+    check_socket_events(daemon.log, socket, config, mode);
     daemon.stop();
+}
+
+TEST_CASE("Restarting with only socket.mode changed applies and revokes group access", "[jobud][endpoint][integration]")
+{
+    Application                  app{0, nullptr};
+    jb::test::TemporaryDirectory directory{"/tmp", static_cast<std::filesystem::perms>(0750)};
+    auto const                   config   = directory.path() / "daemon.ini";
+    auto const                   socket   = directory.path() / "runtime" / "daemon.sock";
+    auto const                   database = directory.path() / "state" / "jobs.db";
+    provision_directory(socket.parent_path(), 0750);
+    provision_directory(database.parent_path(), 0700);
+
+    // Keep the installed-style paths across clean restarts, with fresh process and log state per start.
+    for (std::string const mode : {"0600", "0660", "0600"}) {
+        CAPTURE(mode);
+        write_private_config(config, fmt::format("socket.mode = {}\n", mode));
+        Daemon daemon{app};
+        daemon.launch(database, socket, config);
+        daemon.ready();
+
+        check_daemon_umask(daemon);
+        REQUIRE(run_probe(app, {socket.string()}) == 0);
+        check_socket_events(daemon.log, socket, config, mode);
+
+        auto const runtime = metadata(socket.parent_path());
+        CHECK((runtime.st_mode & 07777) == 0750);
+        CHECK(runtime.st_uid == ::geteuid());
+        CHECK(runtime.st_gid == ::getegid());
+        auto const state = metadata(database.parent_path());
+        CHECK((state.st_mode & 07777) == 0700);
+        CHECK(state.st_uid == ::geteuid());
+        check_private_file(socket.string() + ".lock");
+        for (auto const* suffix : {"", ".lock", "-wal", "-shm"}) {
+            check_private_file(database.string() + suffix);
+        }
+
+        daemon.stop();
+        CHECK_FALSE(std::filesystem::exists(socket));
+    }
+}
+
+TEST_CASE("Group socket startup refuses a private runtime directory", "[jobud][endpoint][integration]")
+{
+    Application                  app{0, nullptr};
+    jb::test::TemporaryDirectory directory{"/tmp", static_cast<std::filesystem::perms>(0750)};
+    provision_directory(directory.path() / "runtime", 0700);
+    auto const config = directory.path() / "daemon.ini";
+    write_private_config(config, "socket.mode = 0660\n");
+
+    auto const fields = rejected_group_start(app, directory.path());
+    CHECK(fields.at("reason").as_string() == "leaf_owner_or_mode");
+    CHECK(fields.at("actual_mode").as_string() == "0700");
+    CHECK(fields.at("required_mode").as_string() == "0750");
+    CHECK(fields.at("action").as_string().find("RuntimeDirectoryMode=0750") != std::string::npos);
 }
 
 TEST_CASE("Daemon endpoint competition rejects another database before creation", "[jobud][endpoint][integration]")
@@ -401,13 +527,15 @@ TEST_CASE("Configuration path failures are actionable before logger installation
 
 TEST_CASE("Configured socket group admits administrators and rejects outsiders", "[jobud][endpoint][integration][root]")
 {
-    auto const target        = provisioned("JOBU_TEST_PRIVILEGE_USER");
-    auto const admin         = provisioned("JOBU_TEST_SOCKET_ADMIN_USER");
-    auto const outsider      = provisioned("JOBU_TEST_SOCKET_OUTSIDER_USER");
-    auto const supplementary = GENERATE(false, true);
-    auto const mode          = GENERATE(0600, 0660);
-    auto       operations    = jb::jobud::detail::make_system_privilege_operations();
-    auto       account       = operations->account(target);
+    auto const target         = provisioned("JOBU_TEST_PRIVILEGE_USER");
+    auto const admin          = provisioned("JOBU_TEST_SOCKET_ADMIN_USER");
+    auto const outsider       = provisioned("JOBU_TEST_SOCKET_OUTSIDER_USER");
+    auto const supplementary  = GENERATE(false, true);
+    auto const mode           = GENERATE(0600, 0660);
+    auto const preprovisioned = GENERATE(false, true);
+    CAPTURE(supplementary, mode, preprovisioned);
+    auto operations = jb::jobud::detail::make_system_privilege_operations();
+    auto account    = operations->account(target);
     REQUIRE(account);
     REQUIRE(account->user != 0);
     auto const* primary = ::getgrgid(account->primary_group);
@@ -420,15 +548,19 @@ TEST_CASE("Configured socket group admits administrators and rejects outsiders",
     REQUIRE(group);
 
     Application                  app{0, nullptr};
-    jb::test::TemporaryDirectory directory{std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
-                                           std::filesystem::perms::group_exec | std::filesystem::perms::others_read |
-                                           std::filesystem::perms::others_exec};
+    jb::test::TemporaryDirectory directory{"/tmp", static_cast<std::filesystem::perms>(0755)};
     auto const                   config = directory.path() / "daemon.ini";
-    std::ofstream{config} << "daemon.run_as_user = " << target << "\nsocket.group = " << group_name
-                          << "\nsocket.mode = " << (mode == 0660 ? "0660" : "0600") << '\n';
-    REQUIRE(::chmod(config.c_str(), 0600) == 0);
+    write_private_config(
+        config,
+        fmt::format("daemon.run_as_user = {}\nsocket.group = {}\nsocket.mode = {:04o}\n", target, group_name, mode));
+
     auto const socket = directory.path() / "runtime" / "daemon.sock";
-    Daemon     daemon{app};
+    if (preprovisioned) {
+        provision_directory(socket.parent_path(), 0750);
+        REQUIRE(::chown(socket.parent_path().c_str(), account->user, *group) == 0);
+    }
+
+    Daemon daemon{app};
     daemon.launch(directory.path() / "state" / "daemon.sqlite", socket, config);
     daemon.ready();
     auto const bound = metadata(socket);
@@ -437,12 +569,66 @@ TEST_CASE("Configured socket group admits administrators and rejects outsiders",
     CHECK((bound.st_mode & 07777) == mode);
     auto const runtime = metadata(socket.parent_path());
     CHECK(runtime.st_gid == *group);
-    CHECK((runtime.st_mode & 07777) == (mode == 0660 ? 0750 : 0700));
+    CHECK((runtime.st_mode & 07777) == (preprovisioned || mode == 0660 ? 0750 : 0700));
     auto const lock = metadata(socket.string() + ".lock");
     CHECK(lock.st_uid == account->user);
     CHECK((lock.st_mode & 07777) == 0600);
-    CHECK(probe_as(app, target, socket) == 0);
-    CHECK(probe_as(app, admin, socket) == (mode == 0660 ? 0 : 1));
-    CHECK(probe_as(app, outsider, socket) == 1);
+
+    CHECK(run_probe(app, {socket.string(), target}) == 0);
+    CHECK(run_probe(app, {socket.string(), admin}) == (mode == 0660 ? 0 : 1));
+    CHECK(run_probe(app, {socket.string(), outsider}) == 1);
+
+    if (mode == 0660) {
+        auto const admin_identity = operations->account(admin);
+        REQUIRE(admin_identity);
+        auto const scratch = directory.path() / "admin";
+        provision_directory(scratch, 0700);
+        REQUIRE(::chown(scratch.c_str(), admin_identity->user, admin_identity->primary_group) == 0);
+        CHECK(run_probe(app, {socket.string(), admin, (scratch / "replacement").string()}) == 0);
+        CHECK(metadata(socket).st_ino == bound.st_ino);
+        CHECK(metadata(socket.string() + ".lock").st_ino == lock.st_ino);
+        CHECK_FALSE(std::filesystem::exists(socket.parent_path() / "extra"));
+    }
+
     daemon.stop();
+}
+
+TEST_CASE("Group socket startup refuses incompatible groups", "[jobud][endpoint][integration][root]")
+{
+    auto const target     = provisioned("JOBU_TEST_PRIVILEGE_USER");
+    auto       operations = jb::jobud::detail::make_system_privilege_operations();
+    auto const account    = operations->account(target);
+    REQUIRE(account);
+    auto const outside = operations->account(provisioned("JOBU_TEST_SOCKET_OUTSIDER_USER"));
+    REQUIRE(outside);
+    REQUIRE(outside->primary_group != account->primary_group);
+
+    Application                  app{0, nullptr};
+    jb::test::TemporaryDirectory directory{"/tmp", static_cast<std::filesystem::perms>(0755)};
+    auto const                   runtime = directory.path() / "runtime";
+    provision_directory(runtime, 0750);
+    auto const  unauthorized    = GENERATE(false, true);
+    auto const  requested_gid   = unauthorized ? outside->primary_group : account->primary_group;
+    auto const* requested_group = ::getgrgid(requested_gid);
+    REQUIRE(requested_group);
+    auto const config = directory.path() / "daemon.ini";
+    write_private_config(config,
+                         fmt::format("daemon.run_as_user = {}\nsocket.mode = 0660\nsocket.group = {}\n",
+                                     target,
+                                     requested_group->gr_name));
+
+    // Matching the unauthorized GID isolates membership refusal from directory ownership.
+    REQUIRE(::chown(runtime.c_str(), account->user, outside->primary_group) == 0);
+
+    auto const fields = rejected_group_start(app, directory.path());
+    CHECK(fields.at("required_gid").as_uint() == requested_gid);
+    if (unauthorized) {
+        CHECK(fields.at("reason").as_string() == "runtime_group_not_authorized");
+        CHECK(fields.at("action").as_string().find("group membership") != std::string::npos);
+    }
+    else {
+        CHECK(fields.at("reason").as_string() == "leaf_owner_or_mode");
+        CHECK(fields.at("actual_gid").as_uint() == outside->primary_group);
+        CHECK(fields.at("action").as_string().find("ownership") != std::string::npos);
+    }
 }
