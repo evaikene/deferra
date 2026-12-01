@@ -258,6 +258,7 @@ TEST_CASE("daemon startup resolves compiled config and flag precedence", "[jobud
     CHECK(empty->default_retention == std::chrono::seconds{2'592'000});
 
     auto config = parse_configuration_text("socket.path = /configured/jobud.sock\n"
+                                           "socket.group = administrators\n"
                                            "database.path = /configured/jobu.sqlite3\n"
                                            "cli.concurrency = 7\n"
                                            "cli.allow_root = true\n"
@@ -278,6 +279,7 @@ TEST_CASE("daemon startup resolves compiled config and flag precedence", "[jobud
     auto resolved = resolve_startup_options(*flags, *config, paths, "/invocation");
     REQUIRE(resolved);
     CHECK(resolved->socket_path == "/invocation/relative.sock");
+    CHECK(resolved->socket_group == "administrators");
     CHECK(resolved->database_path == "/configured/jobu.sqlite3");
     CHECK(resolved->cli_concurrency == 3U);
     CHECK_FALSE(resolved->allow_root_cli);
@@ -304,6 +306,18 @@ TEST_CASE("daemon startup resolves compiled config and flag precedence", "[jobud
         {},
         {.config = paths.config, .database = paths.database, .socket = "/" + std::string(200, 'x')},
         "/invocation"));
+}
+
+TEST_CASE("daemon startup leaves an empty or omitted socket group unspecified", "[jobud][startup]")
+{
+    for (auto const* text : {"", "socket.group =\n"}) {
+        CAPTURE(text);
+        auto config = parse_configuration_text(text);
+        REQUIRE(config);
+        auto options = resolve_startup_options({}, *config, compiled_paths(), "/invocation");
+        REQUIRE(options);
+        CHECK_FALSE(options->socket_group);
+    }
 }
 
 TEST_CASE("daemon local validation checks supplied account names", "[jobud][startup]")
@@ -356,17 +370,20 @@ TEST_CASE("daemon configuration file selection is bounded and read only", "[jobu
 
     auto skipped = parse_arguments({"--no-config"});
     REQUIRE(skipped);
-    std::ofstream{config_path} << "unknown = secret-value\n";
+    std::ofstream{config_path} << "# comment\nunknown = secret-value\n";
     CHECK(load_configuration(*skipped, paths, directory.path()));
     auto invalid = load_configuration({}, paths, directory.path());
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code == "jobud.config.unknown_key");
-    CHECK(invalid.error().message.find("secret-value") == std::string::npos);
+    CHECK(invalid.error().line == 2U);
+    CHECK(invalid.error().message == config_path.string() + ":2: Unknown configuration setting");
 
     std::ofstream{config_path} << std::string(65'537U, 'x');
     auto oversized = load_configuration({}, paths, directory.path());
     REQUIRE_FALSE(oversized);
     CHECK(oversized.error().code == "jobud.config.invalid");
+    CHECK_FALSE(oversized.error().line);
+    CHECK(oversized.error().message == config_path.string() + ": Daemon configuration file exceeds the size limit");
 
     auto const link_path = directory.path() / "linked.ini";
     std::filesystem::create_symlink(config_path, link_path);

@@ -5,7 +5,10 @@
 #include "cron.hpp"
 #include "http/url_validation.hpp"
 #include "jobu_paths_priv.hpp"
+#include "path_diagnostic_priv.hpp"
 #include "text_validation.hpp"
+
+#include <fmt/format.h>
 
 #include <array>
 #include <charconv>
@@ -226,7 +229,11 @@ auto load_configuration(StartupArguments const&      arguments,
     }
     auto read = read_configuration_file(path, !explicit_path);
     if (!read) {
-        return LoadResult::failure(std::move(read).error());
+        auto error = std::move(read).error();
+        if (!error.path_failure) {
+            error.message = configuration_error_text(path, error.line, error.message);
+        }
+        return LoadResult::failure(std::move(error));
     }
     if (!*read) {
         return LoadResult::success(LoadedConfiguration{});
@@ -234,7 +241,9 @@ auto load_configuration(StartupArguments const&      arguments,
 
     auto parsed = parse_configuration_text(**read);
     if (!parsed) {
-        return LoadResult::failure(std::move(parsed).error());
+        auto error    = std::move(parsed).error();
+        error.message = configuration_error_text(path, error.line, error.message);
+        return LoadResult::failure(std::move(error));
     }
     return LoadResult::success({.input = std::move(parsed).value(), .source_path = path});
 }
@@ -251,7 +260,6 @@ auto resolve_startup_options(StartupArguments const&      arguments,
     StartupOptions options;
     options.socket_path   = input.socket_path.value_or(paths.socket);
     options.database_path = input.database_path.value_or(paths.database);
-    options.socket_owner  = input.socket_owner;
     options.socket_group  = input.socket_group;
     options.socket_mode   = input.socket_mode.value_or(options.socket_mode);
 
@@ -346,9 +354,6 @@ auto validate_readonly_accounts(StartupOptions const& options) -> jb::core::Resu
     if (options.run_as_user && ::getpwnam(options.run_as_user->c_str()) == nullptr) {
         return ValidationResult::failure(invalid_option("daemon.run_as_user"));
     }
-    if (options.socket_owner && ::getpwnam(options.socket_owner->c_str()) == nullptr) {
-        return ValidationResult::failure(invalid_option("socket.owner"));
-    }
     if (options.run_as_group && ::getgrnam(options.run_as_group->c_str()) == nullptr) {
         return ValidationResult::failure(invalid_option("daemon.run_as_group"));
     }
@@ -356,6 +361,49 @@ auto validate_readonly_accounts(StartupOptions const& options) -> jb::core::Resu
         return ValidationResult::failure(invalid_option("socket.group"));
     }
     return ValidationResult::success();
+}
+
+auto startup_setting_error_text(StartupError const&        error,
+                                LoadedConfiguration const& loaded,
+                                StartupArguments const&    arguments) -> std::string
+{
+    if (!error.key) {
+        return error.message;
+    }
+
+    struct Override {
+        std::string_view key;
+        std::string_view flag;
+        bool             supplied;
+    };
+
+    auto const overrides = std::array{
+        Override{.key = "socket.path",              .flag = "--socket",      .supplied = arguments.socket_path.has_value()  },
+        Override{.key = "database.path",            .flag = "--database",    .supplied = arguments.database_path.has_value()},
+        Override{.key = "daemon.run_as_user",       .flag = "--run-as-user", .supplied = arguments.run_as_user.has_value()  },
+        Override{.key      = "daemon.run_as_group",
+                 .flag     = "--run-as-group",
+                 .supplied = arguments.run_as_group.has_value()                                                             },
+        Override{.key = "http.proxy",               .flag = "--http-proxy",  .supplied = arguments.http_proxy.has_value()   },
+        Override{.key      = "http.ca_bundle",
+                 .flag     = "--http-ca-bundle",
+                 .supplied = arguments.http_ca_bundle.has_value()                                                           }
+    };
+    for (auto const& option : overrides) {
+        if (option.supplied && option.key == *error.key) {
+            return fmt::format("Invalid command-line setting '{}'", option.flag);
+        }
+    }
+
+    if (loaded.source_path) {
+        auto const line = loaded.input.setting_lines.find(*error.key);
+        if (line != loaded.input.setting_lines.end()) {
+            return configuration_error_text(*loaded.source_path,
+                                            line->second,
+                                            fmt::format("Invalid configuration setting '{}'", *error.key));
+        }
+    }
+    return fmt::format("Invalid startup setting '{}'", *error.key);
 }
 
 auto scheduler_options(StartupOptions const& startup) -> jb::jobu::SchedulerOptions

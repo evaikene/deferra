@@ -133,12 +133,18 @@ auto main(int argc, char* argv[]) -> int
     }
     auto resolved = jb::jobud::detail::resolve_startup_options(arguments, loaded->input, paths, invocation_directory);
     if (!resolved) {
-        fmt::print(stderr, "jobud: {} ({})\n", resolved.error().message, resolved.error().code);
+        fmt::print(stderr,
+                   "jobud: {} ({})\n",
+                   jb::jobud::detail::startup_setting_error_text(resolved.error(), *loaded, arguments),
+                   resolved.error().code);
         return 2;
     }
     auto accounts = jb::jobud::detail::validate_readonly_accounts(*resolved);
     if (!accounts) {
-        fmt::print(stderr, "jobud: {} ({})\n", accounts.error().message, accounts.error().code);
+        fmt::print(stderr,
+                   "jobud: {} ({})\n",
+                   jb::jobud::detail::startup_setting_error_text(accounts.error(), *loaded, arguments),
+                   accounts.error().code);
         return 2;
     }
     if (arguments.action == jb::jobud::detail::StartupAction::CheckConfig) {

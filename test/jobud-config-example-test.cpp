@@ -100,7 +100,7 @@ TEST_CASE("configuration sample preserves safe omissions and validates attribute
     CHECK(active->allow_root_cli == false);
     CHECK_FALSE(active->run_as_user);
     CHECK_FALSE(active->run_as_group);
-    CHECK_FALSE(active->socket_owner);
+    CHECK(active->socket_mode == 0600U);
     CHECK_FALSE(active->socket_group);
     CHECK_FALSE(active->http_proxy);
     CHECK_FALSE(active->http_ca_bundle);

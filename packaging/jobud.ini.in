@@ -86,14 +86,9 @@ cli.allow_root = false
 # Unix socket through which clients connect to the daemon.
 # Default: the path set through JB_JOBU_RUNDIR when JobU was built.
 # Value: an absolute path that fits the operating system's Unix socket path limit.
+# The socket always belongs to the account running the daemon.
 # With private access (0600 below), the socket directory uses mode 0700.
 socket.path = @JOBU_SOCKET_PATH_INI@
-
-# Account that owns the socket.
-# Default: omitted or empty uses the daemon's final user.
-# Value: an account name resolving to that same user ID.
-# This setting cannot give ownership to a different user.
-# socket.owner = jobu
 
 # Who can connect to the control socket.
 # Default: 0600. Allowed: exactly 0600 or 0660, including the leading zero.

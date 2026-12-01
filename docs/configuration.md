@@ -65,17 +65,17 @@ empty required paths, backend, timezone and user overrides are invalid.
 
 ## Fixed configuration keys
 
-These are all 26 fixed keys. Omitted settings use the defaults shown. Account
+These are all 25 fixed keys. Omitted settings use the defaults shown. Account
 and path checks also apply after explicit CLI overrides are resolved. The
 identity, administrative group and runtime-path enforcement described below is
 the Linux deployment contract. On macOS, use the
 [ordinary-user foreground workflow](operations.md#macos-foreground-operation):
 use the installed normal private layout, provision custom paths explicitly,
-keep socket mode 0600, leave run-as and
-socket-owner/group overrides unset, and keep root permissions false. Parsing
-these settings or resolving account names in check mode does not implement
-Linux privilege-drop, runtime-path admission or stale-endpoint guarantees on
-Darwin. Protected configuration-file reading does apply on Darwin.
+keep socket mode 0600, leave run-as and socket group overrides unset, and keep
+root permissions false. Parsing these settings or resolving account names in
+check mode does not implement Linux privilege-drop, runtime-path admission or
+stale-endpoint guarantees on Darwin. Protected configuration-file reading does
+apply on Darwin.
 
 ### Storage, identity and socket
 
@@ -84,7 +84,6 @@ Darwin. Protected configuration-file reading does apply on Darwin.
 | `database.backend` | `sqlite` | Only `sqlite` is supported. |
 | `database.path` | Compiled state directory + `/jobu.sqlite3` | Absolute path in a final-user-owned mode-0700 directory; owner-only regular database and sidecars. |
 | `socket.path` | Compiled runtime directory + `/jobud.sock` | Absolute path fitting the native Unix socket limit, in a protected directory. |
-| `socket.owner` | Final user | Omitted/empty or an account resolving to that same UID. |
 | `socket.mode` | `0600` | Exactly `0600` or `0660`, including the leading zero. |
 | `socket.group` | Final primary group | Omitted/empty or a final primary/supplementary group name. |
 | `daemon.run_as_user` | Unset | Nonempty account name. Root normally selects a non-root target; non-root callers may select only their existing identity. |
@@ -92,8 +91,9 @@ Darwin. Protected configuration-file reading does apply on Darwin.
 | `daemon.allow_root` | `false` | Unsafe permission to retain root daemon identity. A requested user switch still applies. |
 | `cli.allow_root` | `false` | Separate unsafe permission for root CLI execution. Does not authorize a root daemon. |
 
-The default private runtime leaf is mode 0700. A mode-0660 socket requires a
-mode-0750 runtime leaf with the matching group and safe ancestor traversal.
+The socket belongs to the account running the daemon. The default private
+runtime leaf is mode 0700. A mode-0660 socket requires a mode-0750 runtime leaf
+with the matching group and safe ancestor traversal.
 That group gains full administrative authority, including CLI execution and
 secret management. Managed services normally start directly as their dedicated
 account, leaving run-as settings unset and both root permissions false.
