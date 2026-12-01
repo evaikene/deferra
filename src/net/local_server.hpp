@@ -16,6 +16,10 @@
 
 namespace jb::net {
 
+namespace detail {
+struct ListenerSetup;
+}
+
 /// Configuration applied when a LocalServer starts listening.
 struct LocalServerOptions {
     /// Permission bits applied to the socket entry before listening begins.
@@ -122,6 +126,10 @@ public:
     jb::core::Signal<jb::core::IOError, std::string> accept_error;
 
 private:
+    friend struct detail::ListenerSetup;
+    auto listen_with_report(std::filesystem::path const& path,
+                            LocalServerOptions           options,
+                            detail::ListenerSetup&       report) -> bool;
     struct Private;
 };
 

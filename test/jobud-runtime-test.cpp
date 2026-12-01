@@ -1090,6 +1090,7 @@ TEST_CASE("Daemon synchronous startup shutdown captures telemetry without reentr
 
 TEST_CASE("Daemon startup failures unwind runners without terminalizing durable attempts")
 {
+    OperationalLogGuard logs;
     RuntimeFixture fixture;
     auto           seeded = fixture.seed();
     bool           listener_failure{false};
@@ -1100,7 +1101,7 @@ TEST_CASE("Daemon startup failures unwind runners without terminalizing durable 
     SECTION("listener after dispatch")
     {
         listener_failure            = true;
-        fixture.options.socket_path = fixture.storage.directory.path() / "missing" / "daemon.sock";
+        fixture.options.socket_path = fixture.storage.directory.path() / "missing\nparent" / "daemon.sock";
     }
     fixture.create_runtime();
     auto result = fixture.run([] {
@@ -1111,6 +1112,13 @@ TEST_CASE("Daemon startup failures unwind runners without terminalizing durable 
     REQUIRE(fixture.factory_calls == 1);
     REQUIRE(fixture.record.destruction == std::vector<std::string>{"executor", "http"});
     if (listener_failure) {
+        auto const records = logs.capture->records();
+        REQUIRE(records.back().event == "jobud.failed");
+        auto const& fields = records.back().fields;
+        CHECK(fields.at("code").as_string() == "jobud.listen.failed");
+        CHECK(fields.at("operation").as_string() == "bind");
+        CHECK(fields.at("socket_path").as_string().ends_with("missing\\x0aparent/daemon.sock"));
+        CHECK(std::ranges::none_of(records, [](auto const& entry) { return entry.event == "jobud.ready"; }));
         REQUIRE(fixture.record.starts.size() == 1);
         fixture.require_running(seeded);
     }

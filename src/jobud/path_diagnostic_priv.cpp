@@ -154,11 +154,6 @@ auto operation_name(std::optional<PathOperation> operation, std::string_view rea
     return "inspect";
 }
 
-auto mode_text(unsigned mode) -> std::string
-{
-    return fmt::format("{:04o}", mode);
-}
-
 auto utf8_width(unsigned char byte) -> std::size_t
 {
     if (byte < 0x80U) {
@@ -184,38 +179,6 @@ auto identity_text(std::optional<std::uint64_t> value) -> std::string
 auto observed_mode(std::optional<unsigned> mode) -> std::string
 {
     return mode ? mode_text(*mode) : "unknown";
-}
-
-auto safe_line(std::string_view text) -> std::string
-{
-    std::string result;
-    for (std::size_t index = 0; index < text.size();) {
-        auto const byte = static_cast<unsigned char>(text[index]);
-        if (byte < 0x20U || byte == 0x7fU) {
-            result += fmt::format("\\x{:02x}", byte);
-            ++index;
-            continue;
-        }
-        auto const width = utf8_width(byte);
-        if (width == 0 || width > text.size() - index || !jb::core::is_valid_utf8(text.substr(index, width))) {
-            result += fmt::format("\\x{:02x}", byte);
-            ++index;
-            continue;
-        }
-        auto const scalar = text.substr(index, width);
-        // C1 controls and Unicode line separators are unsafe in terminal diagnostics as well.
-        if ((width == 2 && byte == 0xc2U && static_cast<unsigned char>(text[index + 1]) <= 0x9fU) ||
-            scalar == "\xe2\x80\xa8" || scalar == "\xe2\x80\xa9") {
-            for (auto const part : scalar) {
-                result += fmt::format("\\x{:02x}", static_cast<unsigned char>(part));
-            }
-        }
-        else {
-            result.append(scalar);
-        }
-        index += width;
-    }
-    return result;
 }
 
 void explain(PathFailure const& failure, std::string_view reason, FormattedPathFailure& output)
@@ -359,6 +322,43 @@ void explain(PathFailure const& failure, std::string_view reason, FormattedPathF
 }
 
 } // namespace
+
+auto mode_text(unsigned mode) -> std::string
+{
+    return fmt::format("{:04o}", mode);
+}
+
+auto safe_line(std::string_view text) -> std::string
+{
+    std::string result;
+    for (std::size_t index = 0; index < text.size();) {
+        auto const byte = static_cast<unsigned char>(text[index]);
+        if (byte < 0x20U || byte == 0x7fU) {
+            result += fmt::format("\\x{:02x}", byte);
+            ++index;
+            continue;
+        }
+        auto const width = utf8_width(byte);
+        if (width == 0 || width > text.size() - index || !jb::core::is_valid_utf8(text.substr(index, width))) {
+            result += fmt::format("\\x{:02x}", byte);
+            ++index;
+            continue;
+        }
+        auto const scalar = text.substr(index, width);
+        // C1 controls and Unicode line separators are unsafe in terminal diagnostics as well.
+        if ((width == 2 && byte == 0xc2U && static_cast<unsigned char>(text[index + 1]) <= 0x9fU) ||
+            scalar == "\xe2\x80\xa8" || scalar == "\xe2\x80\xa9") {
+            for (auto const part : scalar) {
+                result += fmt::format("\\x{:02x}", static_cast<unsigned char>(part));
+            }
+        }
+        else {
+            result.append(scalar);
+        }
+        index += width;
+    }
+    return result;
+}
 
 void set_path_metadata(PathDiagnostic& diagnostic, unsigned native_mode, std::uint64_t uid, std::uint64_t gid)
 {

@@ -16,10 +16,13 @@ TemporaryDirectory::TemporaryDirectory()
 {}
 
 TemporaryDirectory::TemporaryDirectory(std::filesystem::perms mode)
+    : TemporaryDirectory{std::filesystem::temp_directory_path(), mode}
+{}
+
+TemporaryDirectory::TemporaryDirectory(std::filesystem::path const& parent, std::filesystem::perms mode)
 {
     core::SystemTimeSource time_source;
     core::UuidV7Generator  uuid_generator{time_source};
-    auto const             temporary_root = std::filesystem::temp_directory_path();
 
     for (std::size_t attempt = 0; attempt < 100; ++attempt) {
         auto const uuid = uuid_generator.generate();
@@ -27,7 +30,7 @@ TemporaryDirectory::TemporaryDirectory(std::filesystem::perms mode)
             throw std::runtime_error{"Unable to generate a temporary directory name: " + uuid.error().message};
         }
 
-        auto            candidate = temporary_root / ("jobu-test-" + uuid->to_string());
+        auto            candidate = parent / ("jobu-test-" + uuid->to_string());
         std::error_code error;
         if (std::filesystem::create_directory(candidate, error)) {
             _path = std::move(candidate);

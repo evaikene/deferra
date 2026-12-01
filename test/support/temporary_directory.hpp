@@ -8,7 +8,7 @@
 
 namespace jb::test {
 
-/// Creates a unique directory below the system temporary directory.
+/// Creates a unique directory below the system temporary directory or a supplied parent.
 /// It removes only its own tree at destruction; use cleanup() to assert cleanup or release() to retain it.
 class TemporaryDirectory {
 public:
@@ -16,6 +16,8 @@ public:
     TemporaryDirectory();
     /// An explicit mode overrides inherited umask permissions; unknown preserves the existing fixture default.
     explicit TemporaryDirectory(std::filesystem::perms mode);
+    /// Creates the fixture under an existing parent when its location matters to the test.
+    TemporaryDirectory(std::filesystem::path const& parent, std::filesystem::perms mode);
     /// Performs best-effort cleanup and never throws.
     ~TemporaryDirectory();
 

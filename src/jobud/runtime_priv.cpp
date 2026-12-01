@@ -13,6 +13,7 @@
 #include "history_rpc.hpp"
 #include "history_service.hpp"
 #include "jobu_version_priv.hpp"
+#include "listener_setup_priv.hpp"
 #include "logging.hpp"
 #include "management.hpp"
 #include "management_rpc.hpp"
@@ -60,6 +61,29 @@ void log_failure(std::string_view event, std::string_view subsystem, std::string
         jb::core::LogField{.name = "code",      .value = code     }
     };
     jb::core::log_event(jb::core::LogLevel::Error, event, fields);
+}
+
+void log_ready(std::filesystem::path const&          path,
+               jb::net::detail::ListenerSetup const& socket,
+               std::optional<unsigned>               directory_mode)
+{
+    using namespace jb::core;
+    auto const name      = safe_line(path.string());
+    auto const mode      = mode_text(socket.mode);
+    auto const directory = directory_mode ? mode_text(*directory_mode) : std::string{};
+    auto       fields    = std::vector<LogField>{
+        LogField{.name = "socket_path",  .value = std::string_view{name}},
+        LogField{.name = "socket_mode",  .value = std::string_view{mode}},
+        LogField{.name = "socket_uid",   .value = socket.uid            },
+        LogField{.name = "socket_gid",   .value = socket.gid            },
+        LogField{.name = "group_access", .value = socket.mode == 0660   }
+    };
+    if (directory_mode) {
+        fields.push_back({.name = "runtime_directory_mode", .value = std::string_view{directory}});
+    }
+    auto const message =
+        fmt::format("Listening on '{}' with permissions {}, UID {} and GID {}.", name, mode, socket.uid, socket.gid);
+    log_event_message(LogLevel::Info, "jobud.ready", message, fields);
 }
 
 void log_recovery(jb::jobu::RecoveryReport const& report)
@@ -168,7 +192,8 @@ struct DaemonRuntime::Private : jb::core::priv::ObjectPrivate {
             StartupOptions                     options_value,
             std::function<bool()>              stop_value,
             jb::net::LocalServerOptions        listener_value,
-            EndpointGuard const*               endpoint_value)
+            EndpointGuard const*               endpoint_value,
+            std::optional<unsigned>            directory_mode)
         : loop{loop_value}
         , database{database_value}
         , attributes{attributes_value}
@@ -179,6 +204,7 @@ struct DaemonRuntime::Private : jb::core::priv::ObjectPrivate {
         , should_stop{std::move(stop_value)}
         , listener_options{listener_value}
         , endpoint{endpoint_value}
+        , runtime_directory_mode{directory_mode}
         , execution{*this}
         , secret_provider{database_value}
     {}
@@ -262,24 +288,44 @@ struct DaemonRuntime::Private : jb::core::priv::ObjectPrivate {
         loop.request_quit();
     }
 
-    void fail(std::string_view subsystem, jb::core::Error const& error)
+    auto latch_failure() -> bool
     {
         auto const first_failure = exit_code == EXIT_SUCCESS;
         exit_code                = EXIT_FAILURE;
         request_stop();
-        if (first_failure) {
+        return first_failure;
+    }
+
+    void fail(std::string_view subsystem, jb::core::Error const& error)
+    {
+        if (latch_failure()) {
             log_failure("jobud.failed", subsystem, error.code);
         }
     }
 
     void fail(std::string_view subsystem, PathFailure const& failure)
     {
-        auto const first_failure = exit_code == EXIT_SUCCESS;
-        exit_code                = EXIT_FAILURE;
-        request_stop();
-        if (first_failure) {
+        if (latch_failure()) {
             log_path_failure(subsystem, failure);
         }
+    }
+
+    void fail_listener(std::string_view operation)
+    {
+        if (!latch_failure()) {
+            return;
+        }
+
+        // Only the listener's fixed operation token and the escaped endpoint enter the log.
+        using jb::core::LogField;
+        auto const path   = safe_line(options.socket_path.string());
+        auto const fields = std::array{
+            LogField{.name = "subsystem",   .value = std::string_view{"listener"}           },
+            LogField{.name = "code",        .value = std::string_view{"jobud.listen.failed"}},
+            LogField{.name = "operation",   .value = operation                              },
+            LogField{.name = "socket_path", .value = std::string_view{path}                 }
+        };
+        jb::core::log_event(jb::core::LogLevel::Error, "jobud.failed", fields);
     }
 
     auto poll_stop() -> bool
@@ -518,8 +564,9 @@ struct DaemonRuntime::Private : jb::core::priv::ObjectPrivate {
         // The transport must accept a full configured frame. Preserve main's already
         // authorized ownership and mode while replacing the independent buffer default.
         listener_options.accepted_read_buffer_limit = options.rpc_read_buffer_capacity;
-        if (!listener->listen(options.socket_path, listener_options)) {
-            fail("listener", runtime_error("jobud.listen.failed"));
+        jb::net::detail::ListenerSetup setup;
+        if (!setup.listen(*listener, options.socket_path, listener_options)) {
+            fail_listener(setup.operation);
             return false;
         }
         state = RuntimeState::Serving;
@@ -534,7 +581,7 @@ struct DaemonRuntime::Private : jb::core::priv::ObjectPrivate {
         if (poll_stop() || check_http_failure()) {
             return false;
         }
-        jb::core::log_event(jb::core::LogLevel::Info, "jobud.ready");
+        log_ready(listener->server_path(), setup, runtime_directory_mode);
         return true;
     }
 
@@ -591,6 +638,7 @@ struct DaemonRuntime::Private : jb::core::priv::ObjectPrivate {
     std::function<bool()>                         should_stop;
     jb::net::LocalServerOptions                   listener_options;
     EndpointGuard const*                          endpoint;
+    std::optional<unsigned>                       runtime_directory_mode;
     RuntimeState                                  state{RuntimeState::Starting};
     int                                           exit_code{EXIT_SUCCESS};
     RuntimeRunners                                runners;
@@ -618,14 +666,16 @@ DaemonRuntime::DaemonRuntime(jb::core::EventLoop&               loop,
                              StartupOptions                     options,
                              std::function<bool()>              should_stop,
                              jb::net::LocalServerOptions        listener_options,
-                             EndpointGuard const*               endpoint)
+                             EndpointGuard const*               endpoint,
+                             std::optional<unsigned>            runtime_directory_mode)
     : Object{
           *new Private{loop,
                        database, attributes,
                        cron, uuid_generator,
                        time_source, std::move(options),
                        std::move(should_stop),
-                       listener_options, endpoint}
+                       listener_options, endpoint,
+                       runtime_directory_mode}
 }
 {
     // Bind only after Object owns the private block; service connections are installed later by run().

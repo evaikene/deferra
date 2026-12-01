@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace jb::core {
@@ -69,6 +70,7 @@ class EndpointGuard;
 /// must not occur inside a service, executor, or signal callback.
 /// Main owns endpoint admission separately, before database open. listener_options contains already
 /// authorized numeric ownership; this runtime neither resolves accounts nor removes stale endpoints.
+/// Linux startup supplies the validated runtime directory mode for readiness reporting.
 /// An optional borrowed endpoint guard is rechecked before dispatch and listen and must outlive the runtime.
 class DaemonRuntime final : public jb::core::Object {
 public:
@@ -79,9 +81,10 @@ public:
                   jb::core::UuidGenerator&           uuid_generator,
                   jb::core::TimeSource&              time_source,
                   StartupOptions                     options,
-                  std::function<bool()>              should_stop      = {},
-                  jb::net::LocalServerOptions        listener_options = {},
-                  EndpointGuard const*               endpoint         = nullptr);
+                  std::function<bool()>              should_stop            = {},
+                  jb::net::LocalServerOptions        listener_options       = {},
+                  EndpointGuard const*               endpoint               = nullptr,
+                  std::optional<unsigned>            runtime_directory_mode = std::nullopt);
     ~DaemonRuntime() override;
 
     /// Runs once against an open, schema-prepared, exclusively owned database. The factory is invoked only

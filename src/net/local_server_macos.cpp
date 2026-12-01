@@ -1,5 +1,6 @@
 #include "local_server.hpp"
 
+#include "listener_setup_priv.hpp"
 #include "local_ipc_macos_priv.hpp"
 #include "local_server_priv.hpp"
 #include "local_socket_priv.hpp"
@@ -251,6 +252,15 @@ LocalServer::~LocalServer()
 
 auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions options) -> bool
 {
+    detail::ListenerSetup report;
+    return listen_with_report(path, options, report);
+}
+
+auto LocalServer::listen_with_report(std::filesystem::path const& path,
+                                     LocalServerOptions           options,
+                                     detail::ListenerSetup&       report) -> bool
+{
+    report  = {.operation = "validate"};
     auto* d = d_ptr<Private>();
 
     if (d->listening) {
@@ -259,6 +269,7 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
     }
 
     if (d->owns_path && !cleanup_owned_path(*d)) {
+        report.operation = "cleanup";
         return false;
     }
 
@@ -308,6 +319,7 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
         return false;
     }
 
+    report.operation = "inspect_path";
     struct stat existing_metadata{};
     if (inspect_path(path, existing_metadata) == 0) {
         store_error(*d, jb::core::IOError::OpenError, "local server path already exists");
@@ -321,6 +333,7 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
         return false;
     }
 
+    report.operation = "create_socket";
     UniqueFd listener{create_listener_socket()};
     if (listener.get() == kInvalidFd) {
         auto const error = errno;
@@ -328,12 +341,14 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
         return false;
     }
 
+    report.operation = "bind";
     if (bind_listener(listener.get(), address, address_length) < 0) {
         auto const error = errno;
         store_error(*d, jb::core::IOError::OpenError, system_error_message("local server bind failed", error));
         return false;
     }
 
+    report.operation = "verify_metadata";
     struct stat bound_metadata{};
     if (inspect_path(path, bound_metadata) < 0) {
         auto const error = errno;
@@ -361,16 +376,19 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
 
     // Group changes can clear permission bits. Establish ownership first, then verify
     // the complete requested metadata before the socket can accept any connection.
+    report.operation = "set_group";
     if (options.group_id && apply_group(path, static_cast<gid_t>(*options.group_id)) < 0) {
         return fail_after_bind("local server group update failed", errno);
     }
 
     using PermissionBits       = std::underlying_type_t<std::filesystem::perms>;
     auto const permission_bits = static_cast<PermissionBits>(options.permissions);
+    report.operation           = "chmod";
     if (apply_permissions(path, static_cast<mode_t>(permission_bits)) < 0) {
         return fail_after_bind("local server permission update failed", errno);
     }
 
+    report.operation = "verify_metadata";
     struct stat permission_metadata{};
     if (inspect_path(path, permission_metadata) < 0) {
         return fail_after_bind("local server path verification failed", errno);
@@ -381,13 +399,15 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
         return false;
     }
 
-    if ((permission_metadata.st_mode & 07777) != static_cast<mode_t>(permission_bits) ||
+    if (permission_metadata.st_uid != ::geteuid() ||
+        (permission_metadata.st_mode & 07777) != static_cast<mode_t>(permission_bits) ||
         (options.group_id && permission_metadata.st_gid != static_cast<gid_t>(*options.group_id))) {
         store_error(*d, jb::core::IOError::OpenError, "local server socket ownership or permissions were not applied");
         static_cast<void>(cleanup_owned_path(*d));
         return false;
     }
 
+    report.operation = "listen";
     if (start_listening(listener.get(), options.backlog) < 0) {
         return fail_after_bind("local server listen failed", errno);
     }
@@ -501,6 +521,7 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
         }
     };
 
+    report.operation = "watch";
     d->watch = loop->watch_fd(d->fd, jb::core::FdEvent::Read, jb::core::FdTriggerMode::Edge, d->accept_callback);
     if (!d->watch) {
         d->listening = false;
@@ -513,6 +534,9 @@ auto LocalServer::listen(std::filesystem::path const& path, LocalServerOptions o
         return false;
     }
 
+    report = {.mode = static_cast<unsigned>(permission_metadata.st_mode & 07777),
+              .uid  = permission_metadata.st_uid,
+              .gid  = permission_metadata.st_gid};
     return true;
 }
 

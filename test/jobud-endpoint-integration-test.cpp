@@ -115,10 +115,9 @@ auto metadata(std::filesystem::path const& path) -> struct stat {
 
 }
 
-auto failure_fields(std::string const& output, std::string_view format) -> JsonValue::Object
-
+auto event_fields(std::string const& output, std::string_view format, std::string_view name) -> JsonValue::Object
 {
-    auto const event = output.find("jobud.failed");
+    auto const event = output.find(name);
     REQUIRE(event != std::string::npos);
     auto const previous = output.rfind('\n', event);
     auto const begin    = previous == std::string::npos ? 0U : previous + 1U;
@@ -162,6 +161,50 @@ auto probe_as(Application& app, std::string const& account, std::filesystem::pat
 }
 
 } // namespace
+
+TEST_CASE("Daemon reports requested and observed socket access in a provisioned directory", "[jobud][endpoint]")
+{
+    bool const  group_access = GENERATE(false, true);
+    Application app{0, nullptr};
+
+    // Group access requires traversal through every ancestor, including the temporary root.
+    jb::test::TemporaryDirectory directory{"/tmp", static_cast<std::filesystem::perms>(0750)};
+    auto const                   socket = directory.path() / "jobud.sock";
+    std::string_view const       mode   = group_access ? "0660" : "0600";
+
+    std::optional<std::filesystem::path> config;
+    if (group_access) {
+        config = directory.path() / "daemon.ini";
+        // An explicit CLI socket path takes precedence over the file.
+        std::ofstream{*config} << "socket.mode = 0660\nsocket.path = /unused.sock\n";
+        REQUIRE(::chmod(config->c_str(), 0600) == 0);
+    }
+
+    Daemon daemon{app};
+    daemon.launch(directory.path() / "state" / "jobs.db", socket, config);
+    daemon.ready();
+    auto const bound     = metadata(socket);
+    auto const requested = event_fields(daemon.log, "json", "jobud.configuration.loaded");
+    CHECK(requested.at("source").as_string() == (config ? "file" : "compiled_defaults"));
+    CHECK(requested.at("socket_path").as_string() == socket.string());
+    CHECK(requested.at("socket_mode").as_string() == mode);
+    if (config) {
+        CHECK(requested.at("config_path").as_string() == config->string());
+    }
+    else {
+        CHECK_FALSE(requested.contains("config_path"));
+    }
+
+    auto const ready = event_fields(daemon.log, "json", "jobud.ready");
+    CHECK((bound.st_mode & 07777) == (group_access ? 0660 : 0600));
+    CHECK(ready.at("socket_path").as_string() == socket.string());
+    CHECK(ready.at("socket_mode").as_string() == mode);
+    CHECK(ready.at("socket_uid").as_uint() == bound.st_uid);
+    CHECK(ready.at("socket_gid").as_uint() == bound.st_gid);
+    CHECK(ready.at("runtime_directory_mode").as_string() == "0750");
+    CHECK(ready.at("group_access").as_bool() == group_access);
+    daemon.stop();
+}
 
 TEST_CASE("Daemon endpoint competition rejects another database before creation", "[jobud][endpoint][integration]")
 {
@@ -292,7 +335,7 @@ TEST_CASE("Daemon startup explains missing ancestors and wrong directory modes",
     Daemon daemon{app};
     daemon.launch(database, socket, config);
     daemon.failed(reason == "missing_parent" ? "jobud.path.inspect_failed" : "jobud.path.unsafe");
-    auto const fields = failure_fields(daemon.log, format);
+    auto const fields = event_fields(daemon.log, format, "jobud.failed");
     CHECK(fields.at("reason").as_string() == reason);
     CHECK(fields.at("path").as_string() == failing.string());
     CHECK(fields.at("resource").as_string() == resource);
