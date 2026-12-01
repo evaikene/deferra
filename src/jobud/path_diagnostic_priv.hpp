@@ -36,6 +36,8 @@ struct PathDiagnostic {
     std::filesystem::path                     failing_path;
     std::optional<unsigned>                   actual_mode;
     std::optional<unsigned>                   required_mode;
+    /// A second accepted mode when the policy permits either value.
+    std::optional<unsigned>                   alternative_mode;
     std::optional<std::uint64_t>              actual_uid;
     std::optional<std::uint64_t>              required_uid;
     std::optional<std::uint64_t>              actual_gid;

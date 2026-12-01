@@ -88,6 +88,7 @@ auto reviewed_reason(PathFailure const& failure) -> std::string_view
                                                                      "shared_parent_requires_private_leaf",
                                                                      "leaf_stat",
                                                                      "leaf_owner_or_mode",
+                                                                     "runtime_mode_changed",
                                                                      "parent_recheck",
                                                                      "runtime_group_not_authorized",
                                                                      "resolved_socket_path_too_long",
@@ -302,14 +303,29 @@ void explain(PathFailure const& failure, std::string_view reason, FormattedPathF
                         "changing permissions alone is insufficient.";
     }
     else if (reason == "leaf_owner_or_mode" && diagnostic.actual_mode && diagnostic.required_mode) {
+        auto modes = mode_text(*diagnostic.required_mode);
+        if (diagnostic.alternative_mode) {
+            modes += fmt::format(" or {}", mode_text(*diagnostic.alternative_mode));
+        }
         output.message = fmt::format("{} '{}' has permissions {}; required permissions are {}.",
                                      label,
                                      path,
                                      mode_text(*diagnostic.actual_mode),
-                                     mode_text(*diagnostic.required_mode));
+                                     modes);
         output.action = fmt::format("Set permissions {} on this exact, inspected directory owned by the daemon UID {}.",
-                                    mode_text(*diagnostic.required_mode),
+                                    modes,
                                     identity_text(diagnostic.required_uid));
+        if (diagnostic.role == PathRole::RuntimeDirectory && diagnostic.required_mode == 0750 &&
+            !diagnostic.alternative_mode) {
+            output.action += " If systemd manages this directory, set RuntimeDirectoryMode=0750 for the service.";
+        }
+    }
+    else if (reason == "runtime_mode_changed") {
+        output.message = fmt::format("Runtime directory '{}' permissions changed from {} to {} during startup.",
+                                     path,
+                                     observed_mode(diagnostic.required_mode),
+                                     observed_mode(diagnostic.actual_mode));
+        output.action  = "Keep runtime directory permissions stable while JobU starts.";
     }
     else if (reason == "artifact_owner_type_or_mode") {
         output.message = fmt::format("Database artifact '{}' has permissions {}; required is a daemon-owned private "
@@ -397,6 +413,9 @@ auto format_path_failure(std::string_view subsystem, PathFailure const& failure)
     }
     if (diagnostic.required_mode) {
         output.fields.push_back({.name = "required_mode", .value = mode_text(*diagnostic.required_mode)});
+    }
+    if (diagnostic.alternative_mode) {
+        output.fields.push_back({.name = "alternative_mode", .value = mode_text(*diagnostic.alternative_mode)});
     }
     if (diagnostic.actual_uid) {
         output.fields.push_back({.name = "actual_uid", .value = *diagnostic.actual_uid});

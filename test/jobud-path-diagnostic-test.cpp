@@ -58,6 +58,7 @@ TEST_CASE("Missing parents identify the original resource without inventing meta
     CHECK_FALSE(has_field(formatted, "actual_uid"));
     CHECK_FALSE(has_field(formatted, "actual_gid"));
     CHECK_FALSE(has_field(formatted, "required_mode"));
+    CHECK_FALSE(has_field(formatted, "alternative_mode"));
 }
 
 TEST_CASE("Directory advice distinguishes modes from incorrect identities", "[jobud][paths][diagnostic]")
@@ -72,6 +73,7 @@ TEST_CASE("Directory advice distinguishes modes from incorrect identities", "[jo
     CHECK(formatted.action.find("exact, inspected directory") != std::string::npos);
     CHECK(std::get<std::string>(field(formatted, "actual_mode").value) == "0755");
     CHECK(std::get<std::string>(field(formatted, "required_mode").value) == "0700");
+    CHECK_FALSE(has_field(formatted, "alternative_mode"));
 
     // Simultaneously wrong ownership and mode must not suggest chmod as a complete repair.
     diagnostic.actual_uid = 2001;
@@ -85,6 +87,49 @@ TEST_CASE("Directory advice distinguishes modes from incorrect identities", "[jo
     formatted             = format_path_failure("paths", failure);
     CHECK(formatted.message.find("GID 2002") != std::string::npos);
     CHECK(formatted.message.find("GID 1002") != std::string::npos);
+}
+
+TEST_CASE("runtime permission advice reflects the requested socket access", "[jobud][paths][diagnostic]")
+{
+    auto  failure              = refused("leaf_owner_or_mode", PathRole::RuntimeDirectory);
+    auto& diagnostic           = *failure.diagnostic;
+    diagnostic.configured_path = "/run/jobu/daemon.sock";
+    diagnostic.failing_path    = "/run/jobu";
+
+    SECTION("owner-only access accepts two modes")
+    {
+        diagnostic.required_mode    = 0700;
+        diagnostic.alternative_mode = 0750;
+        set_path_metadata(diagnostic, S_IFDIR | 0755U, 1001, 1002);
+        auto const formatted = format_path_failure("paths", failure);
+        CHECK(formatted.message.find("permissions 0755; required permissions are 0700 or 0750.") != std::string::npos);
+        CHECK(formatted.action.find("Set permissions 0700 or 0750") != std::string::npos);
+        CHECK(formatted.action.find("RuntimeDirectoryMode=") == std::string::npos);
+        CHECK(std::get<std::string>(field(formatted, "required_mode").value) == "0700");
+        CHECK(std::get<std::string>(field(formatted, "alternative_mode").value) == "0750");
+    }
+    SECTION("group access requires one mode and has conditional systemd advice")
+    {
+        diagnostic.required_mode = 0750;
+        diagnostic.required_gid  = 1002;
+        set_path_metadata(diagnostic, S_IFDIR | 0700U, 1001, 1002);
+        auto const formatted = format_path_failure("paths", failure);
+        CHECK(formatted.message.find("permissions 0700; required permissions are 0750.") != std::string::npos);
+        CHECK(formatted.action.find("If systemd manages this directory, set RuntimeDirectoryMode=0750") !=
+              std::string::npos);
+        CHECK(std::get<std::string>(field(formatted, "required_mode").value) == "0750");
+        CHECK_FALSE(has_field(formatted, "alternative_mode"));
+    }
+}
+
+TEST_CASE("runtime mode changes report the mode observed before applying credentials", "[jobud][paths][diagnostic]")
+{
+    auto failure                      = refused("runtime_mode_changed", PathRole::RuntimeDirectory);
+    failure.diagnostic->required_mode = 0700;
+    set_path_metadata(*failure.diagnostic, S_IFDIR | 0750U, 1001, 1002);
+    auto const formatted = format_path_failure("paths", failure);
+    CHECK(formatted.message.find("permissions changed from 0700 to 0750 during startup") != std::string::npos);
+    CHECK(std::get<std::string>(field(formatted, "reason").value) == "runtime_mode_changed");
 }
 
 TEST_CASE("Writable configuration with an accepted owner gets permission advice", "[jobud][paths][diagnostic]")

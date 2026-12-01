@@ -49,8 +49,12 @@ open_trusted_parent(std::filesystem::path const& path, uid_t trusted_user, bool 
 struct PreparedRuntimePaths {
     TrustedParent state;
     TrustedParent runtime;
+    /// Authorized group assigned to the socket.
     gid_t         runtime_group{};
+    /// Directory permissions observed during preparation.
     mode_t        runtime_mode{0700};
+    /// Whether the socket grants access to the authorized group.
+    bool          group_access{false};
 
     [[nodiscard]] auto database_path() const -> std::filesystem::path;
     [[nodiscard]] auto socket_path() const -> std::filesystem::path;
@@ -63,6 +67,7 @@ prepare_runtime_paths(StartupOptions const& options, FinalIdentity const& identi
     -> jb::core::Result<PreparedRuntimePaths, PathFailure>;
 
 /// Reopens names under the verified final credentials and checks they still identify the retained directories.
+/// Revalidates directory permissions, including the runtime mode recorded before changing identity.
 [[nodiscard]] auto verify_runtime_paths(PreparedRuntimePaths const& paths, uid_t user)
     -> jb::core::Result<void, PathFailure>;
 

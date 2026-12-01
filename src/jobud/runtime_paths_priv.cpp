@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <deque>
 #include <fcntl.h>
 #include <ranges>
@@ -21,6 +22,7 @@ namespace {
 
 using PathResult = jb::core::Result<std::optional<TrustedParent>, PathFailure>;
 using VoidResult = jb::core::Result<void, PathFailure>;
+using ModeResult = jb::core::Result<mode_t, PathFailure>;
 
 auto unsafe(char const* reason, PathDiagnostic diagnostic) -> PathFailure
 {
@@ -121,13 +123,20 @@ struct LeafCreation {
     mode_t mode;
 };
 
+enum class FinalDirectoryCheck : std::uint8_t {
+    ProtectedParent,
+    /// The caller validates the pinned runtime directory before using it.
+    DeferredRuntimeLeaf
+};
+
 auto walk_parent(std::filesystem::path const& path,
                  PathRole                     role,
                  std::filesystem::path const& configured_path,
                  uid_t                        user,
                  bool                         allow_missing,
                  std::optional<LeafCreation>  creation,
-                 std::optional<gid_t>         traversal_group = std::nullopt) -> PathResult
+                 std::optional<gid_t>         traversal_group = std::nullopt,
+                 FinalDirectoryCheck          final_check     = FinalDirectoryCheck::ProtectedParent) -> PathResult
 {
     auto diagnostic = path_context(role, configured_path, path, user);
     if (!path.is_absolute() || path.filename().empty() || path.filename() == "." || path.filename() == "..") {
@@ -154,7 +163,8 @@ auto walk_parent(std::filesystem::path const& path,
     directories.push_back(std::move(root));
     std::deque<std::string> pending;
     prepend_components(pending, path.parent_path());
-    unsigned symlinks{0};
+    unsigned   symlinks{0};
+    auto const check_final_directory = final_check == FinalDirectoryCheck::ProtectedParent;
 
     while (!pending.empty()) {
         auto component = std::move(pending.front());
@@ -254,15 +264,19 @@ auto walk_parent(std::filesystem::path const& path,
                 return PathResult::failure(inspect_failed("leaf_ownership", errno, diagnostic, PathOperation::Inspect));
             }
         }
-        auto trust = validate_ancestor(directory.metadata, user, traversal_group, diagnostic);
-        if (!trust) {
-            return PathResult::failure(std::move(trust).error());
+        // Check every directory that can control another step of the walk. The runtime leaf
+        // is pinned here and then checked against the exact runtime policy by the caller.
+        if (check_final_directory || !pending.empty()) {
+            auto trust = validate_ancestor(directory.metadata, user, traversal_group, diagnostic);
+            if (!trust) {
+                return PathResult::failure(std::move(trust).error());
+            }
         }
         directories.push_back(std::move(directory));
     }
 
     auto& parent = directories.back();
-    if (shared_sticky(parent.metadata)) {
+    if (check_final_directory && shared_sticky(parent.metadata)) {
         return PathResult::failure(
             unsafe("shared_parent_requires_private_leaf",
                    observed(path_context(role, configured_path, parent.path, user), parent.metadata)));
@@ -274,28 +288,68 @@ auto walk_parent(std::filesystem::path const& path,
                                              .configured_path = configured_path});
 }
 
-auto validate_leaf(TrustedParent const& parent, uid_t user, gid_t group, mode_t mode) -> VoidResult
+auto validate_state_leaf(TrustedParent const& parent, uid_t user) -> VoidResult
 {
     auto diagnostic          = path_context(parent.role, parent.configured_path, parent.path, user);
-    diagnostic.required_mode = mode;
-    if (mode == 0750) {
-        diagnostic.required_gid = group;
-    }
+    diagnostic.required_mode = 0700;
     struct stat metadata{};
     if (::fstat(parent.directory.get(), &metadata) != 0) {
         return VoidResult::failure(inspect_failed("leaf_stat", errno, diagnostic));
     }
-    if (!S_ISDIR(metadata.st_mode) || metadata.st_uid != user || (metadata.st_mode & 07777) != mode ||
-        (mode == 0750 && metadata.st_gid != group)) {
+    if (!S_ISDIR(metadata.st_mode) || metadata.st_uid != user || (metadata.st_mode & 07777) != 0700) {
         return VoidResult::failure(unsafe("leaf_owner_or_mode", observed(std::move(diagnostic), metadata)));
     }
     return VoidResult::success();
 }
 
-auto same_directory(TrustedParent const& held, uid_t user, std::optional<gid_t> traversal_group) -> VoidResult
+auto validate_runtime_leaf(TrustedParent const&  parent,
+                           uid_t                 user,
+                           gid_t                 socket_group,
+                           bool                  group_access,
+                           std::optional<mode_t> prepared_mode = std::nullopt) -> ModeResult
 {
-    auto reopened =
-        walk_parent(held.path / held.leaf, held.role, held.configured_path, user, false, std::nullopt, traversal_group);
+    auto diagnostic          = path_context(parent.role, parent.configured_path, parent.path, user);
+    diagnostic.required_mode = group_access ? 0750U : 0700U;
+    if (group_access) {
+        diagnostic.required_gid = socket_group;
+    }
+    else {
+        diagnostic.alternative_mode = 0750;
+    }
+
+    struct stat metadata{};
+    if (::fstat(parent.directory.get(), &metadata) != 0) {
+        return ModeResult::failure(inspect_failed("leaf_stat", errno, diagnostic));
+    }
+    auto const mode            = static_cast<mode_t>(metadata.st_mode & 07777);
+    auto const mode_acceptable = mode == 0750 || (!group_access && mode == 0700);
+    if (!S_ISDIR(metadata.st_mode) || metadata.st_uid != user || !mode_acceptable ||
+        (group_access && metadata.st_gid != socket_group)) {
+        return ModeResult::failure(unsafe("leaf_owner_or_mode", observed(std::move(diagnostic), metadata)));
+    }
+
+    // Both private modes are valid at preparation, but verification must see the same mode.
+    if (prepared_mode && mode != *prepared_mode) {
+        diagnostic.required_mode = prepared_mode;
+        diagnostic.alternative_mode.reset();
+        return ModeResult::failure(unsafe("runtime_mode_changed", observed(std::move(diagnostic), metadata)));
+    }
+    return ModeResult::success(mode);
+}
+
+auto same_directory(TrustedParent const& held,
+                    uid_t                user,
+                    std::optional<gid_t> traversal_group,
+                    FinalDirectoryCheck  final_check = FinalDirectoryCheck::ProtectedParent) -> VoidResult
+{
+    auto reopened = walk_parent(held.path / held.leaf,
+                                held.role,
+                                held.configured_path,
+                                user,
+                                false,
+                                std::nullopt,
+                                traversal_group,
+                                final_check);
     if (!reopened) {
         return VoidResult::failure(std::move(reopened).error());
     }
@@ -361,8 +415,7 @@ auto prepare_runtime_paths(StartupOptions const& options,
 {
     using PrepareResult = jb::core::Result<PreparedRuntimePaths, PathFailure>;
 
-    auto       group = identity.group;
-    auto const mode  = static_cast<mode_t>(options.socket_mode == 0660 ? 0750 : 0700);
+    auto group = identity.group;
     if (options.socket_group) {
         auto resolved = operations.group(*options.socket_group);
         if (!resolved) {
@@ -389,24 +442,27 @@ auto prepare_runtime_paths(StartupOptions const& options,
     if (!state) {
         return PrepareResult::failure(std::move(state).error());
     }
-    auto state_trust = validate_leaf(state->value(), identity.user, identity.group, 0700);
+    auto state_trust = validate_state_leaf(state->value(), identity.user);
     if (!state_trust) {
         return PrepareResult::failure(std::move(state_trust).error());
     }
-    auto const traversal_group = mode == 0750 ? std::optional{group} : std::nullopt;
+    auto const group_access    = options.socket_mode == 0660;
+    auto const creation_mode   = static_cast<mode_t>(group_access ? 0750 : 0700);
+    auto const traversal_group = group_access ? std::optional{group} : std::nullopt;
     auto       runtime         = walk_parent(options.socket_path,
                                              PathRole::RuntimeDirectory,
                                              options.socket_path,
                                              identity.user,
                                              false,
-                                             LeafCreation{.group = group, .mode = mode},
-                                             traversal_group);
+                                             LeafCreation{.group = group, .mode = creation_mode},
+                                             traversal_group,
+                                             FinalDirectoryCheck::DeferredRuntimeLeaf);
     if (!runtime) {
         return PrepareResult::failure(std::move(runtime).error());
     }
-    auto runtime_trust = validate_leaf(runtime->value(), identity.user, group, mode);
-    if (!runtime_trust) {
-        return PrepareResult::failure(std::move(runtime_trust).error());
+    auto runtime_mode = validate_runtime_leaf(runtime->value(), identity.user, group, group_access);
+    if (!runtime_mode) {
+        return PrepareResult::failure(std::move(runtime_mode).error());
     }
     sockaddr_un address{};
     if ((runtime->value().path / runtime->value().leaf).native().size() >= sizeof(address.sun_path)) {
@@ -419,7 +475,8 @@ auto prepare_runtime_paths(StartupOptions const& options,
     return PrepareResult::success({.state         = std::move(state->value()),
                                    .runtime       = std::move(runtime->value()),
                                    .runtime_group = group,
-                                   .runtime_mode  = mode});
+                                   .runtime_mode  = *runtime_mode,
+                                   .group_access  = group_access});
 }
 
 auto verify_runtime_paths(PreparedRuntimePaths const& paths, uid_t user) -> VoidResult
@@ -428,16 +485,21 @@ auto verify_runtime_paths(PreparedRuntimePaths const& paths, uid_t user) -> Void
     if (!same) {
         return same;
     }
-    auto const traversal_group = paths.runtime_mode == 0750 ? std::optional{paths.runtime_group} : std::nullopt;
-    same                       = same_directory(paths.runtime, user, traversal_group);
+    auto const traversal_group = paths.group_access ? std::optional{paths.runtime_group} : std::nullopt;
+    same = same_directory(paths.runtime, user, traversal_group, FinalDirectoryCheck::DeferredRuntimeLeaf);
     if (!same) {
         return same;
     }
-    auto state = validate_leaf(paths.state, user, 0, 0700);
+    auto state = validate_state_leaf(paths.state, user);
     if (!state) {
         return state;
     }
-    return validate_leaf(paths.runtime, user, paths.runtime_group, paths.runtime_mode);
+    auto runtime =
+        validate_runtime_leaf(paths.runtime, user, paths.runtime_group, paths.group_access, paths.runtime_mode);
+    if (!runtime) {
+        return VoidResult::failure(std::move(runtime).error());
+    }
+    return VoidResult::success();
 }
 
 auto validate_database_artifacts(PreparedRuntimePaths const& paths, uid_t user) -> VoidResult
