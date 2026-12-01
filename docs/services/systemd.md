@@ -16,10 +16,12 @@ SIGTERM followed by systemd's final cgroup cleanup after a 15-second stop timeou
 filesystem/home/network restrictions require review against the intended jobs.
 Do not assume cleanup of deliberately escaped sessions is established.
 
-The system profile has `StateDirectory=jobu` and `RuntimeDirectory=jobu`, both
-mode 0700. Conflicting operational paths or a prefix other than `/usr` fail
-configuration. Custom units omit these directives and require protected,
-explicitly provisioned directories matching the generated INI. All profiles
+The system profile provisions `/run/jobu` at mode 0750 so the service group
+can traverse the directory. Socket permissions control access to the daemon.
+The database directory `/var/lib/jobu` is private to the daemon at mode 0700.
+Conflicting operational paths or a prefix other than `/usr` fail
+configuration. With a custom unit, the administrator provisions protected
+runtime and state directories matching the generated INI. All profiles
 require an explicit active config through `--config`; no root-drop setting is
 needed for a service already started as `jobu`.
 
@@ -125,20 +127,20 @@ The default socket is owner-only (0600). Mode 0660 grants **full daemon authorit
 to the selected group, including CLI job creation and secret management; it is
 not read-only monitoring or RBAC.
 
-For the system profile, use primary group `jobu`: set `socket.mode = 0660` and
-`socket.group = jobu` in active config, and add a reviewed service drop-in:
+With the standard system unit and its primary group `jobu`, set
+`socket.mode = 0660` in `/etc/jobu/jobud.ini` and run
+`sudo systemctl restart jobud.service`. To restore owner-only access, set
+`socket.mode = 0600` and restart again. Leave `socket.group` unset to use
+the primary group. Grant group membership only to trusted administrators
+and refresh their login sessions after changing membership.
 
-```ini
-[Service]
-RuntimeDirectoryMode=0750
-```
-
-Stop before applying the change, then reload/check/restart and probe as above.
-The runtime directory must grant matching group traversal, retain final-user
-ownership and have no group/world write access. Provision only deliberately
-trusted administrators as group members and refresh their login group set.
-For a different supplementary socket group, use the custom profile with matching
-directory ownership and service supplementary groups; review both together.
+To grant access to a different `socket.group`, the daemon must have that group as a primary
+or supplementary group. The runtime directory must be owned by the daemon
+user and the selected group, have mode 0750, and be reachable through
+ancestors that permit the group to traverse them. Adding supplementary
+membership alone leaves the system-managed directory owned by `jobu:jobu`.
+Configure the service to provision the matching group or use the custom
+profile and provision the directory explicitly.
 
 ## Custom prefix
 
