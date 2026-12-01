@@ -72,7 +72,7 @@ function(jobu_configure_systemd_assets)
 
     set(JOBU_SYSTEMD_DIRECTORIES "")
     if(JB_JOBU_SYSTEMD_PROFILE STREQUAL "system")
-        set(JOBU_SYSTEMD_DIRECTORIES "RuntimeDirectory=jobu\nRuntimeDirectoryMode=0700\nStateDirectory=jobu\nStateDirectoryMode=0700\n")
+        set(JOBU_SYSTEMD_DIRECTORIES "RuntimeDirectory=jobu\nRuntimeDirectoryMode=0750\nStateDirectory=jobu\nStateDirectoryMode=0700\n")
     endif()
     set(unit "${PROJECT_BINARY_DIR}/jobu-generated/jobud.service")
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../packaging/systemd/jobud.service.in" "${unit}" @ONLY)

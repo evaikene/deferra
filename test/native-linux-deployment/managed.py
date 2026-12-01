@@ -170,9 +170,10 @@ def run_managed(gate, source, http):
         current = start_service(gate, client, socket)
         gate.run(["sh", "/usr/share/jobu/services/wait-ready.sh", client, socket, "5", "1000"], user="jobu")
         gate.check_paths(database, socket)
-        for leaf in (database.parent, socket.parent):
+        for leaf, expected_mode in ((database.parent, "0o700"), (socket.parent, "0o750")):
             value = metadata(leaf)
-            require(value["uid"] == gate.account.pw_uid and value["mode"] == "0o700", "Managed private directory mismatch")
+            require(value["uid"] == gate.account.pw_uid, f"Unexpected owner for {leaf}: {value['uid']}")
+            require(value["mode"] == expected_mode, f"Expected {expected_mode} for {leaf}, got {value['mode']}")
         for user in ("jobu926_admin", "jobu926_outside"):
             check_connection_denied(gate, client, socket, user)
         queue = gate.create_queue(client, socket, "completed-history")
@@ -284,12 +285,7 @@ def run_managed(gate, source, http):
 
     with gate.case("administrative socket group and filesystem outsider rejection"):
         stop_service(gate)
-        gate.config(active_config, configuration(text, {"socket.mode": "0660", "socket.group": "jobu"}))
-        dropin = Path("/etc/systemd/system/jobud.service.d")
-        gate.own_root(dropin)
-        (dropin / "group.conf").write_text("[Service]\nRuntimeDirectoryMode=0750\n")
-        (dropin / "group.conf").chmod(0o644)
-        gate.run(["systemctl", "daemon-reload"])
+        gate.config(active_config, configuration(text, {"socket.mode": "0660"}))
         gate.run([daemon, "--check-config", "--config", active_config], user="jobu")
         start_service(gate, client, socket)
         gate.check_paths(database, socket, mode=0o660)
