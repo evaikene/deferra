@@ -307,7 +307,14 @@ TEST_CASE("Daemon startup explains missing ancestors and wrong directory modes",
     else {
         CHECK(fields.at("actual_mode").as_string() == "0755");
         CHECK(fields.at("required_mode").as_string() == "0700");
-        CHECK(daemon.log.find("required permissions are 0700") != std::string::npos);
+        if (resource == "runtime_directory") {
+            CHECK(fields.at("alternative_mode").as_string() == "0750");
+            CHECK(daemon.log.find("required permissions are 0700 or 0750.") != std::string::npos);
+        }
+        else {
+            CHECK_FALSE(fields.contains("alternative_mode"));
+            CHECK(daemon.log.find("required permissions are 0700.") != std::string::npos);
+        }
         CHECK((metadata(failing).st_mode & 07777) == 0755);
     }
 }
