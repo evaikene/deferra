@@ -101,7 +101,10 @@ public:
     /// The local signal is emitted before effective visibility notifications. For
     /// each transition, Show visits pending ancestors before descendants and Hide
     /// visits pending descendants before ancestors, using ancestry at delivery.
+    /// A synchronous visible_changed slot or event handler can start a separate
+    /// transition whose notifications interleave with the enclosing transition.
     /// A nested transition supersedes any pending effective event for that widget.
+    /// Use is_visible_to_root() to check the current effective visibility.
     auto set_visible(bool visible) -> bool;
 
     /// Dispatches recognized notifications and returns whether the event was handled.

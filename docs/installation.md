@@ -409,8 +409,13 @@ int main()
   that order for the components that changed.
 - **Visibility.** Widgets start hidden. `visible()` reports the local flag and
   `is_visible_to_root()` checks the entire ancestor chain. `visible_changed`
-  reports local changes. Show events reach parents before descendants and Hide
-  events reach descendants before parents when effective visibility changes.
+  reports local changes. Within each effective visibility transition, Show
+  events reach parents before descendants and Hide events reach descendants
+  before parents. A synchronous `visible_changed` slot or event handler can
+  start a separate transition whose notifications interleave with the first.
+  For example, a slot that shows a hidden child while its parent is being
+  shown can deliver the child's Show event first. Use `is_visible_to_root()`
+  to check the current effective visibility.
 - **Events.** Include `<jb/tui/events.hpp>` to access the notification types
   from the protected widget handlers. These events are synchronous. Keep the
   widget alive through geometry callbacks and use `delete_later()` to request

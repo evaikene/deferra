@@ -762,6 +762,33 @@ TEST_CASE("Detaching a visible child leaves main-widget registration to a later 
     });
 }
 
+TEST_CASE("A child shown from visible_changed can receive Show before its parent", "[tui][widget][visibility]")
+{
+    std::vector<VisibilityObservation> events;
+    TuiApplication                     app{0, nullptr};
+    RecordingWidget                    root;
+    auto*                              child = new RecordingWidget{&root};
+
+    observe_effective_visibility(root, events);
+    observe_effective_visibility(*child, events);
+    root.visible_changed.connect(child, [child](bool visible) -> void {
+        if (visible) {
+            CHECK(child->show());
+        }
+    });
+
+    REQUIRE(root.show());
+
+    // The child was locally hidden when the root's transition began.
+    // Its separate transition completes inside the root's signal.
+    CHECK(events == std::vector<VisibilityObservation>{
+                        {child, true},
+                        {&root, true}
+    });
+    CHECK(root.is_visible_to_root());
+    CHECK(child->is_visible_to_root());
+}
+
 TEST_CASE("Nested visibility transitions supersede a pending event for the same widget", "[tui][widget][visibility]")
 {
     std::vector<VisibilityObservation> events;
