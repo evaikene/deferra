@@ -1,5 +1,6 @@
 #include "application.hpp"
 
+#include "application_priv.hpp"
 #include "widget.hpp"
 
 #include <jb/core/application.hpp>
@@ -17,7 +18,7 @@ constinit std::atomic<Widget*> registered_main_widget{nullptr};
 } // namespace
 
 Application::Application(int argc, char const* argv[])
-    : jb::core::Application(argc, argv)
+    : jb::core::Application(*new priv::ApplicationPrivate, argc, argv)
 {}
 
 Application::~Application()

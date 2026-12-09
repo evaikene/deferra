@@ -115,4 +115,10 @@ target_link_libraries(${TARGET}
 )
 
 jobu_install_library(${TARGET} core COMPONENT Core HEADERS ${HDRS}
-    SUPPORT_HEADERS event_loop_backend.hpp object_priv.hpp signal_priv.hpp thread_context.hpp timer_heap.hpp)
+    SUPPORT_HEADERS
+        application_priv.hpp
+        event_loop_backend.hpp
+        object_priv.hpp
+        signal_priv.hpp
+        thread_context.hpp
+        timer_heap.hpp)
