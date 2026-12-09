@@ -48,7 +48,8 @@
 namespace jb::core {
 
 /// Type-safe bitmask wrapper for strongly-typed enums.
-template <typename E> requires std::is_enum_v<E>
+template <typename E>
+    requires std::is_enum_v<E>
 class enum_bitmask {
     using U = std::make_unsigned_t<std::underlying_type_t<E>>;
 
@@ -135,25 +136,23 @@ public:
     /// @name Bitwise operators
     /// @{
 
+    // Narrow masks promote to int. Restore the mask width before list initialization.
     constexpr auto operator|(enum_bitmask f) const noexcept -> enum_bitmask
     {
-        return enum_bitmask{_value | f._value};
+        return enum_bitmask{static_cast<U>(_value | f._value)};
     }
 
     constexpr auto operator&(enum_bitmask f) const noexcept -> enum_bitmask
     {
-        return enum_bitmask{_value & f._value};
+        return enum_bitmask{static_cast<U>(_value & f._value)};
     }
 
     constexpr auto operator^(enum_bitmask f) const noexcept -> enum_bitmask
     {
-        return enum_bitmask{_value ^ f._value};
+        return enum_bitmask{static_cast<U>(_value ^ f._value)};
     }
 
-    constexpr auto operator~() const noexcept -> enum_bitmask
-    {
-        return enum_bitmask{~_value};
-    }
+    constexpr auto operator~() const noexcept -> enum_bitmask { return enum_bitmask{static_cast<U>(~_value)}; }
 
     constexpr auto operator|=(enum_bitmask f) noexcept -> enum_bitmask&
     {
