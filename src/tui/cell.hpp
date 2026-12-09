@@ -50,7 +50,7 @@ struct CellStyle {
     }
 };
 
-/// Inline codepoint or buffer-local text reference. Only CodePoint is currently writable.
+/// Inline codepoint or buffer-local cluster. Empty denotes an internal wide-cell continuation.
 struct CellText {
     enum class Kind : std::uint8_t {
         Empty,
@@ -60,14 +60,14 @@ struct CellText {
 
     Kind          kind       = Kind::CodePoint;
     char32_t      codepoint  = U' ';
-    std::uint32_t cluster_id = 0; ///< Reserved for ClusterRef. Zero is never a valid reference.
+    std::uint32_t cluster_id = 0; ///< One-based index in the target buffer for ClusterRef.
 };
 
 /// A default cell is a single space with terminal-default colors and no attributes.
 struct Cell {
     CellText     text{};
     CellStyle    style{};
-    std::uint8_t width = 1; ///< Column count. Zero is reserved for internal continuations.
+    std::uint8_t width = 1; ///< 1 for ordinary cells, 2 for wide leaders, 0 for internal continuations.
 };
 
 } // namespace jb::tui

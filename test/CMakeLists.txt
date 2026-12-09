@@ -27,12 +27,18 @@ if(TARGET tui)
     add_test(NAME tui-geometry-test COMMAND tui-geometry-test)
 
     add_executable(tui-screen-buffer-test tui-screen-buffer-test.cpp)
+    target_include_directories(tui-screen-buffer-test PRIVATE ../src/tui)
     target_link_libraries(tui-screen-buffer-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-screen-buffer-test COMMAND tui-screen-buffer-test)
 
     add_executable(tui-smoke-test sdk-consumer/tui.cpp)
     target_link_libraries(tui-smoke-test PRIVATE JobU::tui)
     add_test(NAME tui-smoke-test COMMAND tui-smoke-test)
+
+    add_executable(tui-unicode-test tui-unicode-test.cpp)
+    target_include_directories(tui-unicode-test PRIVATE ../src/tui)
+    target_link_libraries(tui-unicode-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-unicode-test COMMAND tui-unicode-test)
 
     add_executable(tui-widget-test tui-widget-test.cpp)
     target_link_libraries(tui-widget-test PRIVATE tui Catch2::Catch2WithMain)
