@@ -6,7 +6,9 @@ set(JOBU_HEADER_PROBE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/jobu-header-probe")
 set(JOBU_HEADER_PROBE_PREFIX "${JOBU_HEADER_PROBE_DIRECTORY}/prefix")
 set(JOBU_HEADER_PROBE_SOURCES)
 
-foreach(header IN LISTS JOBU_INSTALL_PUBLIC_HEADERS)
+# Derived applications must be able to include this support header on its own.
+set(probe_headers ${JOBU_INSTALL_PUBLIC_HEADERS} core/application_priv.hpp)
+foreach(header IN LISTS probe_headers)
     string(REPLACE "/" "_" source_name "${header}")
     set(source "${JOBU_HEADER_PROBE_DIRECTORY}/${source_name}.cpp")
     file(WRITE "${source}" "#include <jb/${header}>\n")
