@@ -10,8 +10,13 @@ namespace jb::tui {
 
 class HideEvent;
 class MoveEvent;
+class PaintEvent;
 class ResizeEvent;
 class ShowEvent;
+
+namespace priv {
+struct PaintRecipient;
+}
 
 /// A TUI object whose widget parent also owns it in the core object tree.
 /// Parent-owned widgets must be heap-allocated. Use Widget::set_parent() for
@@ -124,8 +129,14 @@ protected:
     virtual auto show_event(ShowEvent& event) -> void;
     virtual auto hide_event(HideEvent& event) -> void;
 
+    /// Paint this widget in its local coordinates. The framework paints children afterward
+    /// regardless of acceptance. Keep the widget alive during delivery; use delete_later()
+    /// to request destruction from the callback.
+    virtual auto paint_event(PaintEvent& event) -> void;
+
 private:
 
+    friend struct priv::PaintRecipient;
     class VisibilityNotifications;
 };
 

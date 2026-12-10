@@ -26,6 +26,11 @@ if(TARGET tui)
     target_link_libraries(tui-geometry-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-geometry-test COMMAND tui-geometry-test)
 
+    add_executable(tui-paint-event-test tui-paint-event-test.cpp)
+    target_include_directories(tui-paint-event-test PRIVATE ../src/tui)
+    target_link_libraries(tui-paint-event-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-paint-event-test COMMAND tui-paint-event-test)
+
     add_executable(tui-painter-test tui-painter-test.cpp)
     target_link_libraries(tui-painter-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-painter-test COMMAND tui-painter-test)
