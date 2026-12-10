@@ -47,7 +47,7 @@ function historyWait(JobU\Run $run, JobU\RunState $state): void
 $c = new JobU\Client(HISTORY_SOCKET);
 $q = $c->createQueue(HISTORY_PREFIX . 'primary', historyRetention: JobU\Duration::seconds(0));
 $future = new JobU\OnceSchedule(new DateTimeImmutable('2040-01-02T03:04:05.123456Z'));
-$j = $q->createCliJob(new JobU\CliPayload('/bin/true'), $future, name: 'history');
+$j = $q->createCliJob(new JobU\CliPayload('/bin/sh', ['-c', 'exit 0']), $future, name: 'history');
 $initial = historyItems($j->listRuns());
 historyCheck(count($initial) === 1 && $initial[0] instanceof JobU\RunSummary, 'typed summary');
 $s = $initial[0];
@@ -122,7 +122,7 @@ $a->refresh();
 
 // Deleted definitions remain accessible through the existing explicit list filter.
 $archive = $c->createQueue(HISTORY_PREFIX . 'archive', historyRetention: JobU\Duration::seconds(0));
-$archivedJob = $archive->createCliJob(new JobU\CliPayload('/bin/true'), $future);
+$archivedJob = $archive->createCliJob(new JobU\CliPayload('/bin/sh', ['-c', 'exit 0']), $future);
 $archive->suspend();
 $archive->delete();
 historyThrows(JobU\NotFoundException::class, fn() => $archive->getJob($archivedJob->getId()));
@@ -156,7 +156,7 @@ $retry = new JobU\CliJobAttributes();
 $retry->setRetryMaxAttempts(3);
 $retry->setRetryInitialDelay(JobU\Duration::milliseconds(1));
 $retry->setRetryExitCodes(['1']);
-$retryJob = $other->createCliJob(new JobU\CliPayload('/bin/false'), $future, attributes: $retry);
+$retryJob = $other->createCliJob(new JobU\CliPayload('/bin/sh', ['-c', 'exit 1']), $future, attributes: $retry);
 $retryRun = $retryJob->runNow();
 historyWait($retryRun, JobU\RunState::Failed);
 $retryAttempts = historyItems($retryRun->listAttempts(limit: 1));

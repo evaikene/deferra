@@ -23,7 +23,7 @@ $check((new JobU\TimeRange)->getTo() === null, 'unbounded range');
 $reject(ValueError::class, fn() => new JobU\TimeRange($to, $to));
 $reject(ValueError::class, fn() => new JobU\TimeRange($from, $to));
 $reject(TypeError::class, fn() => new JobU\TimeRange('2030-01-01'));
-$reject(ValueError::class, fn() => new JobU\TimeRange(new DateTimeImmutable('9999-01-01')));
+$reject(ValueError::class, fn() => new JobU\TimeRange(new DateTimeImmutable('+10000-01-01Z')));
 $badDate = new class extends DateTimeImmutable { public function __construct() {} };
 $reject(ValueError::class, fn() => new JobU\TimeRange($badDate));
 
