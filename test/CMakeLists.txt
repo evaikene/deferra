@@ -26,6 +26,11 @@ if(TARGET tui)
     target_link_libraries(tui-geometry-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-geometry-test COMMAND tui-geometry-test)
 
+    add_executable(tui-invalidation-test tui-invalidation-test.cpp)
+    target_include_directories(tui-invalidation-test PRIVATE ../src/tui)
+    target_link_libraries(tui-invalidation-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-invalidation-test COMMAND tui-invalidation-test)
+
     add_executable(tui-paint-event-test tui-paint-event-test.cpp)
     target_include_directories(tui-paint-event-test PRIVATE ../src/tui)
     target_link_libraries(tui-paint-event-test PRIVATE tui Catch2::Catch2WithMain)
@@ -1265,6 +1270,10 @@ set(TARGET "shared-data-test")
 add_executable(${TARGET} shared-data-test.cpp)
 target_link_libraries(${TARGET} PRIVATE core Catch2::Catch2WithMain)
 add_test(NAME ${TARGET} COMMAND $<TARGET_FILE:${TARGET}>)
+
+add_executable(scope-exit-test scope-exit-test.cpp)
+target_link_libraries(scope-exit-test PRIVATE core Catch2::Catch2WithMain)
+add_test(NAME scope-exit-test COMMAND scope-exit-test)
 
 # Enum bitmask test
 set(TARGET "enum-bitmask-test")

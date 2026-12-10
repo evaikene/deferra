@@ -6,6 +6,7 @@
 #include <jb/core/event_thread.hpp>
 #include <jb/core/json.hpp>
 #include <jb/core/object.hpp>
+#include <jb/core/scope_exit.hpp>
 
 #include <cstdint>
 #include <string>
@@ -68,6 +69,14 @@ auto check_core_sdk() -> int
     // A second application must start cleanly in the same process.
     if (!check_application_lifetime() || !check_application_lifetime()) {
         return 6;
+    }
+
+    bool scope_exited = false;
+    {
+        jb::core::ScopeExit cleanup{[&scope_exited] { scope_exited = true; }};
+    }
+    if (!scope_exited) {
+        return 7;
     }
 
     // JSON calls pull the compiled implementation into both the executable and

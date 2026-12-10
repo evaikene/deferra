@@ -32,6 +32,9 @@ public:
     /// On failure, retains both buffers so the caller can retry with a full redraw.
     [[nodiscard]] auto present(ScreenBuffer& back) -> bool;
 
+    /// Borrows the last acknowledged frame until the next successful presentation.
+    [[nodiscard]] auto front_buffer() const noexcept -> ScreenBuffer const& { return _front; }
+
     /// The next presentation resets and repaints the entire display.
     void invalidate_front() noexcept { _front_valid = false; }
 
