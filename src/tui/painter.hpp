@@ -3,11 +3,33 @@
 #include <jb/tui/cell.hpp>
 #include <jb/tui/geometry.hpp>
 
+#include <cstdint>
 #include <vector>
 
 namespace jb::tui {
 
 class ScreenBuffer;
+
+/// Built-in sets of corner and edge glyphs.
+enum class BoxStyle : std::uint8_t {
+    Single,
+    Double,
+    Rounded,
+    Ascii
+};
+
+/// One printable, single-column glyph per corner and edge direction. Defaults to Single.
+struct BoxChars {
+    char32_t top_left     = U'┌';
+    char32_t top_right    = U'┐';
+    char32_t bottom_left  = U'└';
+    char32_t bottom_right = U'┘';
+    char32_t horizontal   = U'─';
+    char32_t vertical     = U'│';
+};
+
+/// Returns the corner and edge glyphs for a built-in box style.
+[[nodiscard]] auto box_chars(BoxStyle style) -> BoxChars;
 
 /// Draws in local terminal-cell coordinates on the UI thread.
 /// The target buffer must outlive the painter, and the painter must outlive its guards.
@@ -46,12 +68,36 @@ public:
     /// may clear its other half to a default space just outside the clip.
     void draw_cell(Point pos, Cell const& cell);
 
+    /// Fills the visible rectangle with the current style. A glyph that is not printable
+    /// in one column logs fatal and falls back to a space if execution continues.
+    void fill_rect(Rect const& rect, char32_t ch = U' ');
+    /// Tiles a width-1 cell with its own style. A cluster must belong to the target buffer.
+    /// An invalid tile for a visible fill logs fatal and leaves the grid intact.
+    void fill_rect(Rect const& rect, Cell const& cell);
+
+    /// Draws rightward in the current style. Nonpositive lengths draw nothing.
+    /// An invalid visible glyph logs fatal and falls back to '-'.
+    void draw_hline(Point pos, int width, char32_t ch = U'─');
+    /// Draws downward in the current style. Nonpositive lengths draw nothing.
+    /// An invalid visible glyph logs fatal and falls back to '|'.
+    void draw_vline(Point pos, int height, char32_t ch = U'│');
+
+    /// Draws the visible perimeter in the current style. A 1×1 box draws '+',
+    /// a single row or column uses its edge glyph, and an empty rectangle draws nothing.
+    void draw_box(Rect const& rect, BoxStyle style = BoxStyle::Single);
+    /// As above, using custom glyphs. Each invalid glyph logs fatal and falls back
+    /// to the corresponding ASCII corner or edge if execution continues.
+    void draw_box(Rect const& rect, BoxChars const& chars);
+
 private:
     struct State {
         CellStyle style{};
         Point     translation{};
         Rect      screen_clip{};
     };
+
+    [[nodiscard]] auto visible_rect(Rect const& local_rect) const -> Rect;
+    void               fill_glyph(Rect const& rect, char32_t ch, char32_t fallback);
 
     ScreenBuffer&      _buffer;
     State              _state;
