@@ -61,6 +61,9 @@ public:
     [[nodiscard]] auto cluster(std::uint32_t id) const -> std::string_view;
 
 private:
+    // Painter checks a repeated tile once before writing any part of the fill.
+    friend class Painter;
+
     struct Cluster {
         std::string  text;
         std::uint8_t width;

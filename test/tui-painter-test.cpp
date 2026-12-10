@@ -11,10 +11,13 @@
 
 #include <initializer_list>
 #include <limits>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
 using jb::test::OperationalLogGuard;
+using jb::tui::BoxChars;
+using jb::tui::BoxStyle;
 using jb::tui::Cell;
 using jb::tui::CellStyle;
 using jb::tui::CellText;
@@ -38,6 +41,21 @@ void check_fatal(OperationalLogGuard const& logs)
     auto const records = logs.capture->records();
     REQUIRE(records.size() == 1);
     CHECK(records.front().level == jb::core::LogLevel::Fatal);
+}
+
+// Exact rows also catch writes to the box interior or beyond the clip.
+void check_row(ScreenBuffer const& buffer, int y, std::u32string_view expected)
+{
+    REQUIRE(std::cmp_equal(buffer.size().width, expected.size()));
+    int x = 0;
+    for (auto glyph : expected) {
+        CAPTURE(x, y);
+        auto const& cell = buffer.cell_at({.x = x, .y = y});
+        CHECK(cell.width == 1);
+        CHECK(cell.text.kind == CellText::Kind::CodePoint);
+        CHECK(cell.text.codepoint == glyph);
+        ++x;
+    }
 }
 
 } // namespace
@@ -261,4 +279,247 @@ TEST_CASE("Painter checks the current row bounds before handing a write to the b
     painter.draw_cell({.y = 1}, {});
     CHECK(buffer.cell_at({.x = 1}).text.codepoint == U'.');
     CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter clips scalar and borrowed cluster fills and preserves their styles", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 5, .height = 3}, marker);
+    Painter painter{buffer};
+    painter.set_style(ink);
+    painter.translate({.x = 1, .y = 1});
+    painter.intersect_clip_rect({.width = 3, .height = 2});
+    Rect const oversized{.x = -2, .y = -2, .width = 9, .height = 9};
+    painter.fill_rect(oversized);
+    check_row(buffer, 0, U".....");
+    check_row(buffer, 1, U".   .");
+    check_row(buffer, 2, U".   .");
+    CHECK(buffer.cell_at({.x = 1, .y = 1}).style == ink);
+
+    auto const id = buffer.store_cluster("e\u0301");
+    Cell const cluster{
+        .text = {.kind = CellText::Kind::ClusterRef, .cluster_id = id}
+    };
+    Point const source{.x = 2, .y = 1};
+    buffer.set_cell(source, cluster, {});
+    painter.fill_rect(oversized, buffer.cell_at(source));
+    for (int y : {1, 2}) {
+        for (int x : {1, 2, 3}) {
+            auto const& cell = buffer.cell_at({.x = x, .y = y});
+            CHECK(cell.text.kind == CellText::Kind::ClusterRef);
+            CHECK(cell.text.cluster_id == id);
+            CHECK(cell.style == CellStyle{});
+            CHECK(cell.width == 1);
+        }
+        CHECK(buffer.cell_at({.x = 0, .y = y}).text.codepoint == U'.');
+        CHECK(buffer.cell_at({.x = 4, .y = y}).text.codepoint == U'.');
+    }
+}
+
+TEST_CASE("Painter rejects invalid tiles before repairing or filling any cell", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 4, .height = 1}, marker);
+    Painter painter{buffer};
+    painter.draw_cell({}, wide);
+    auto const id = buffer.store_cluster("界");
+    for (auto tile : {wide,
+                      buffer.cell_at({.x = 1}),
+                      Cell{.text = {.codepoint = U'\n'}},
+                      Cell{.text = {.kind = CellText::Kind::ClusterRef, .cluster_id = id}},
+                      Cell{.text = {.kind = CellText::Kind::ClusterRef, .cluster_id = id + 1}}}) {
+        OperationalLogGuard logs;
+        painter.fill_rect(buffer.rect(), tile);
+        check_fatal(logs);
+        CHECK(buffer.cell_at({}).text.codepoint == U'界');
+        CHECK(buffer.cell_at({}).width == 2);
+        CHECK(buffer.cell_at({.x = 1}).width == 0);
+        CHECK(buffer.cell_at({.x = 2}).text.codepoint == U'.');
+        CHECK(buffer.cell_at({.x = 3}).text.codepoint == U'.');
+    }
+}
+
+TEST_CASE("Painter clips lines and uses a primitive-specific fallback for invalid glyphs", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 5, .height = 3}, marker);
+    Painter painter{buffer};
+    painter.set_style(ink);
+    painter.intersect_clip_rect({.x = 1, .width = 3, .height = 3});
+    painter.draw_hline({.x = -2}, 10);
+    painter.draw_vline({.x = 2, .y = -2}, 10);
+    check_row(buffer, 0, U".─│─.");
+    check_row(buffer, 1, U"..│..");
+    CHECK(buffer.cell_at({.x = 1}).style == ink);
+    CHECK(buffer.cell_at({.x = 2, .y = 2}).style == ink);
+
+    {
+        OperationalLogGuard logs;
+        painter.fill_rect(buffer.rect(), U'界');
+        check_fatal(logs);
+        check_row(buffer, 1, U".   .");
+    }
+    {
+        OperationalLogGuard logs;
+        painter.draw_hline({.y = 1}, 5, U'\n');
+        check_fatal(logs);
+        check_row(buffer, 1, U".---.");
+    }
+    {
+        OperationalLogGuard logs;
+        painter.draw_vline({.x = 1}, 3, U'\u0301');
+        check_fatal(logs);
+        check_row(buffer, 1, U".|--.");
+    }
+}
+
+TEST_CASE("Painter draws the corners and edges of each built-in box", "[tui][painter]")
+{
+    struct Example {
+        BoxStyle            style;
+        std::u32string_view top;
+        std::u32string_view middle;
+        std::u32string_view bottom;
+    };
+
+    for (auto const& example : {
+             Example{.style = BoxStyle::Single,  .top = U"┌─┐", .middle = U"│.│", .bottom = U"└─┘"},
+             Example{.style = BoxStyle::Double,  .top = U"╔═╗", .middle = U"║.║", .bottom = U"╚═╝"},
+             Example{.style = BoxStyle::Rounded, .top = U"╭─╮", .middle = U"│.│", .bottom = U"╰─╯"},
+             Example{.style = BoxStyle::Ascii,   .top = U"+-+", .middle = U"|.|", .bottom = U"+-+"}
+    }) {
+        ScreenBuffer buffer;
+        buffer.clear({.width = 3, .height = 3}, marker);
+        Painter painter{buffer};
+        painter.set_style(ink);
+        painter.draw_box(buffer.rect(), example.style);
+        check_row(buffer, 0, example.top);
+        check_row(buffer, 1, example.middle);
+        check_row(buffer, 2, example.bottom);
+        CHECK(buffer.cell_at({}).style == ink);
+        CHECK(buffer.cell_at({.x = 1}).style == ink);
+        CHECK(buffer.cell_at({.x = 1, .y = 1}).style == marker.style);
+    }
+}
+
+TEST_CASE("Painter applies ASCII fallbacks only to invalid custom box glyphs", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 3, .height = 3}, marker);
+    Painter  painter{buffer};
+    BoxChars chars{.top_left     = U'1',
+                   .top_right    = U'2',
+                   .bottom_left  = U'3',
+                   .bottom_right = U'4',
+                   .horizontal   = U'~',
+                   .vertical     = U'!'};
+    // Alternate invalid fields so all six fallbacks and all six valid glyphs are exercised.
+    for (bool first : {true, false}) {
+        auto mixed = chars;
+        if (first) {
+            mixed.top_left = mixed.bottom_right = mixed.horizontal = U'界';
+        }
+        else {
+            mixed.top_right = mixed.bottom_left = mixed.vertical = U'\n';
+        }
+        OperationalLogGuard logs;
+        painter.draw_box(buffer.rect(), mixed);
+        auto const records = logs.capture->records();
+        REQUIRE(records.size() == 3);
+        for (auto const& record : records) {
+            CHECK(record.level == jb::core::LogLevel::Fatal);
+        }
+        check_row(buffer, 0, first ? U"+-2" : U"1~+");
+        check_row(buffer, 1, first ? U"!.!" : U"|.|");
+        check_row(buffer, 2, first ? U"3-+" : U"+~4");
+    }
+}
+
+TEST_CASE("Painter handles degenerate shapes and fully clipped primitives", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 4, .height = 3}, marker);
+    Painter painter{buffer};
+    painter.draw_box({.width = 1, .height = 1}, BoxStyle::Rounded);
+    painter.draw_box({.y = 1, .width = 3, .height = 1}, BoxStyle::Double);
+    painter.draw_box({.x = 3, .width = 1, .height = 3}, BoxStyle::Double);
+
+    OperationalLogGuard logs;
+    for (int extent : {0, -1}) {
+        painter.draw_hline({}, extent, U'界');
+        painter.draw_vline({}, extent, U'界');
+        painter.draw_box({.width = extent, .height = 3});
+        painter.draw_box({.width = 3, .height = extent});
+        painter.fill_rect({.width = extent, .height = 3}, wide);
+    }
+    painter.intersect_clip_rect({});
+    painter.draw_box(buffer.rect());
+    painter.draw_hline({}, 3);
+    painter.draw_vline({}, 3);
+    painter.fill_rect(buffer.rect());
+    check_row(buffer, 0, U"+..║");
+    check_row(buffer, 1, U"═══║");
+    check_row(buffer, 2, U"...║");
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter clips original edges against a resized target at extreme coordinates", "[tui][painter]")
+{
+    constexpr int high = std::numeric_limits<int>::max();
+    ScreenBuffer  buffer;
+    buffer.clear({.width = 6, .height = 5}, {});
+    Painter painter{buffer};
+    buffer.clear({.width = 4, .height = 3}, marker);
+    OperationalLogGuard logs;
+    painter.set_translation({.x = -high, .y = -high});
+
+    // The local right and bottom edges exceed INT_MAX. Only the top and left edges are visible.
+    painter.draw_box({.x = high, .y = high, .width = high, .height = high});
+    check_row(buffer, 0, U"┌───");
+    check_row(buffer, 1, U"│...");
+    check_row(buffer, 2, U"│...");
+
+    painter.set_translation({});
+    painter.draw_hline({.x = -high + 2, .y = 2}, high, U'=');
+    painter.draw_vline({.x = 3, .y = -high + 2}, high, U'!');
+    check_row(buffer, 0, U"┌──!");
+    check_row(buffer, 1, U"│..!");
+    check_row(buffer, 2, U"==..");
+
+    painter.intersect_clip_rect({.x = 1, .y = 1, .width = 2, .height = 2});
+    painter.draw_box({.x = -1, .y = -1, .width = high, .height = high});
+    check_row(buffer, 1, U"│..!");
+    check_row(buffer, 2, U"==..");
+    painter.fill_rect({.x = -1, .y = -1, .width = high, .height = high}, U'#');
+    check_row(buffer, 1, U"│##!");
+    check_row(buffer, 2, U"=##.");
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter primitives repair either half of a wide pair crossing the clip", "[tui][painter]")
+{
+    for (int visible_column : {1, 2}) {
+        DYNAMIC_SECTION("visible column " << visible_column)
+        {
+            ScreenBuffer buffer;
+            buffer.clear({.width = 4, .height = 1}, marker);
+            Painter painter{buffer};
+            painter.draw_cell({.x = 1}, wide);
+            painter.intersect_clip_rect({.x = visible_column, .width = 1, .height = 1});
+            SECTION("Fill")
+            {
+                painter.fill_rect(buffer.rect(), U'#');
+            }
+            SECTION("Line")
+            {
+                painter.draw_hline({}, 4, U'#');
+            }
+            SECTION("Box")
+            {
+                painter.draw_box(buffer.rect(), BoxChars{.horizontal = U'#'});
+            }
+            check_row(buffer, 0, visible_column == 1 ? U".# ." : U". #.");
+            CHECK(buffer.cell_at({.x = 3 - visible_column}).style == CellStyle{});
+        }
+    }
 }
