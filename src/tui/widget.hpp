@@ -21,6 +21,8 @@ struct PaintRecipient;
 /// A TUI object whose widget parent also owns it in the core object tree.
 /// Parent-owned widgets must be heap-allocated. Use Widget::set_parent() for
 /// reparenting so the core and typed parent links stay in sync.
+/// Access the registered main-widget tree on the application thread, including
+/// calls to update() and destruction of widgets in that tree.
 class Widget : public jb::core::Object {
 public:
 
@@ -112,6 +114,15 @@ public:
     /// Use is_visible_to_root() to check the current effective visibility.
     auto set_visible(bool visible) -> bool;
 
+    /// Requests an asynchronous repaint of rect() on the application thread.
+    /// Requests coalesce. An update made during painting belongs to a later frame.
+    void update();
+
+    /// Requests a repaint of the visible part of a widget-local rectangle.
+    /// Only damage inside the registered main tree, its ancestor clips and the viewport
+    /// schedules a frame. Calling update without a TUI application has no effect.
+    void update(Rect local_rect);
+
     /// Dispatches recognized notifications and returns whether the event was handled.
     /// Recognition is independent of the event's accepted state.
     auto event(jb::core::Event& event) -> bool override;
@@ -138,6 +149,9 @@ private:
 
     friend struct priv::PaintRecipient;
     class VisibilityNotifications;
+
+    [[nodiscard]] auto displayed_region(Rect local_rect) const -> Rect;
+    void               invalidate_change(Rect previous, bool full_if_main = false);
 };
 
 } // namespace jb::tui

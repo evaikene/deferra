@@ -1,5 +1,6 @@
 #include "painter.hpp"
 
+#include "geometry_priv.hpp"
 #include "unicode_priv.hpp"
 
 #include <jb/core/logging.hpp>
@@ -19,31 +20,6 @@ auto saturate(std::int64_t coordinate) -> int
 {
     return static_cast<int>(
         std::clamp<std::int64_t>(coordinate, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
-}
-
-// Keep translated edges wide until the overlap lies inside the screen clip.
-auto clipped_rect(Rect const& clip, std::int64_t x, std::int64_t y, int width, int height) -> Rect
-{
-    auto const left   = std::max<std::int64_t>(clip.x, x);
-    auto const top    = std::max<std::int64_t>(clip.y, y);
-    auto const right  = std::min<std::int64_t>(clip.right(), x + width);
-    auto const bottom = std::min<std::int64_t>(clip.bottom(), y + height);
-    if (left >= right || top >= bottom) {
-        return {};
-    }
-    return {.x      = static_cast<int>(left),
-            .y      = static_cast<int>(top),
-            .width  = static_cast<int>(right - left),
-            .height = static_cast<int>(bottom - top)};
-}
-
-auto translated_overlap(Rect const& local, Point translation, Rect const& clip) -> Rect
-{
-    return clipped_rect(clip,
-                        std::int64_t{local.x} + translation.x,
-                        std::int64_t{local.y} + translation.y,
-                        local.width,
-                        local.height);
 }
 
 auto printable_glyph(char32_t glyph, char32_t fallback) -> char32_t
@@ -132,7 +108,7 @@ auto Painter::clip_rect() const -> Rect
 
 void Painter::intersect_clip_rect(Rect const& local_rect)
 {
-    _state.screen_clip = translated_overlap(local_rect, _state.translation, _state.screen_clip);
+    _state.screen_clip = priv::translated_overlap(local_rect, _state.translation, _state.screen_clip);
 }
 
 void Painter::draw_cell(Point pos, Cell const& cell)
@@ -155,8 +131,8 @@ auto Painter::visible_rect(Rect const& local_rect) const -> Rect
 {
     // The borrowed buffer may have been resized since the clip was saved.
     auto const size = _buffer.size();
-    auto const clip = clipped_rect(_state.screen_clip, 0, 0, size.width, size.height);
-    return translated_overlap(local_rect, _state.translation, clip);
+    auto const clip = priv::clipped_rect(_state.screen_clip, 0, 0, size.width, size.height);
+    return priv::translated_overlap(local_rect, _state.translation, clip);
 }
 
 void Painter::fill_rect(Rect const& rect, char32_t ch)
@@ -227,7 +203,7 @@ void Painter::draw_box(Rect const& rect, BoxChars const& chars)
                           .vertical     = printable_glyph(chars.vertical, U'|')};
     auto const     draw_part = [&](std::int64_t x, std::int64_t y, int width, int height, char32_t glyph) {
         tile_rect(_buffer,
-                  clipped_rect(visible, x, y, width, height),
+                  priv::clipped_rect(visible, x, y, width, height),
                   Cell{.text = {.codepoint = glyph}, .style = _state.style});
     };
 

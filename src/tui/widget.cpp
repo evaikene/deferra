@@ -1,12 +1,14 @@
 #include "widget.hpp"
 
 #include "application.hpp"
+#include "geometry_priv.hpp"
 #include "widget_priv.hpp"
 
 #include <jb/core/application.hpp>
 #include <jb/core/event.hpp>
 #include <jb/core/logging.hpp>
 #include <jb/core/object.hpp>
+#include <jb/core/scope_exit.hpp>
 #include <jb/tui/events.hpp>
 
 #include <algorithm>
@@ -162,6 +164,7 @@ Widget::Widget(Widget* parent)
 
 Widget::~Widget()
 {
+    auto const  previous       = displayed_region(rect());
     auto const* data           = d_ptr<priv::WidgetPrivate const>();
     auto const& owned_children = children();
     if (!owned_children.empty()) {
@@ -181,7 +184,9 @@ Widget::~Widget()
     }
 
     // Clear registration before Object emits destroyed from its base destructor.
-    Application::unregister_destroyed_widget(this);
+    if (!Application::unregister_destroyed_widget(this) && !previous.empty()) {
+        Application::instance()->request_repaint(previous);
+    }
 }
 
 auto Widget::parent_widget() const -> Widget*
@@ -217,11 +222,13 @@ auto Widget::set_parent(Widget* parent) -> bool
 
     auto const was_visible = is_visible_to_root();
 
+    auto const previous = displayed_region(rect());
     if (!Object::set_parent(parent)) {
         return false;
     }
 
     d_ptr<priv::WidgetPrivate>()->parent_visibility_during_teardown.reset();
+    jb::core::ScopeExit repaint{[&] { invalidate_change(previous); }};
     VisibilityNotifications{*this, was_visible}.send();
     return true;
 }
@@ -314,7 +321,12 @@ auto Widget::set_geometry(Rect geometry) -> void
 
     // Commit the new bounds before notifying. Keep both snapshots on the stack
     // because a direct slot may change the stored geometry again.
+    auto const previous = displayed_region(rect());
+    Size const old_size{.width = old_geometry.width, .height = old_geometry.height};
+    Size const new_size{.width = geometry.width, .height = geometry.height};
     data->geometry = geometry;
+
+    jb::core::ScopeExit repaint{[&] { invalidate_change(previous, old_size != new_size); }};
     emit(geometry_changed, geometry);
 
     Point const old_pos{.x = old_geometry.x, .y = old_geometry.y};
@@ -324,8 +336,6 @@ auto Widget::set_geometry(Rect geometry) -> void
         jb::core::Application::send_event(this, notification);
     }
 
-    Size const old_size{.width = old_geometry.width, .height = old_geometry.height};
-    Size const new_size{.width = geometry.width, .height = geometry.height};
     if (old_size != new_size) {
         ResizeEvent notification{old_size, new_size};
         jb::core::Application::send_event(this, notification);
@@ -389,12 +399,14 @@ auto Widget::set_visible(bool visible) -> bool
 {
     // Explicit unregistration can leave a root locally visible, so validate
     // registration before handling an unchanged visibility flag.
+    bool newly_registered = false;
     if (visible && !Object::parent()) {
         auto* app = Application::instance();
         if (!app) {
             jb::core::log_fatal("Widget::set_visible: showing a root widget requires a TUI application");
             return false;
         }
+        newly_registered = app->main_widget() != this;
         if (!app->register_shown_top_level(this)) {
             return false;
         }
@@ -402,16 +414,72 @@ auto Widget::set_visible(bool visible) -> bool
 
     auto* data = d_ptr<priv::WidgetPrivate>();
     if (data->visible == visible) {
+        if (newly_registered) {
+            Application::instance()->request_full_repaint();
+        }
         return true;
     }
 
     auto const was_visible = is_visible_to_root();
+    auto const previous    = displayed_region(rect());
     data->visible          = visible;
 
+    jb::core::ScopeExit     repaint{[&] { invalidate_change(previous, newly_registered); }};
     VisibilityNotifications notifications{*this, was_visible};
     emit(visible_changed, visible);
     notifications.send();
     return true;
+}
+
+auto Widget::displayed_region(Rect local_rect) const -> Rect
+{
+    // Clip in each parent's coordinates before translating again. Only the registered
+    // root maps into the viewport; unrelated trees never access application render state.
+    auto        region = priv::translated_overlap(local_rect, {}, rect());
+    auto const* widget = this;
+    while (!region.empty() && widget->visible()) {
+        auto const* parent = widget->parent_widget();
+        if (!parent) {
+            if (Application::is_registered_main_widget(widget)) {
+                return priv::translated_overlap(region, widget->pos(), widget->rect());
+            }
+            break;
+        }
+
+        region = priv::translated_overlap(region, widget->pos(), parent->rect());
+        widget = parent;
+    }
+    return {};
+}
+
+void Widget::invalidate_change(Rect previous, bool full_if_main)
+{
+    // A notification can replace the root. Recheck registration before invalidating its whole viewport.
+    if (full_if_main && Application::is_registered_main_widget(this)) {
+        Application::instance()->request_full_repaint();
+        return;
+    }
+
+    auto const damage = priv::united_damage(previous, displayed_region(rect()));
+    if (!damage.empty()) {
+        // Notification callbacks may already have torn down the application.
+        if (auto* app = Application::instance()) {
+            app->request_repaint(damage);
+        }
+    }
+}
+
+void Widget::update()
+{
+    update(rect());
+}
+
+void Widget::update(Rect local_rect)
+{
+    auto const damage = displayed_region(local_rect);
+    if (!damage.empty()) {
+        Application::instance()->request_repaint(damage);
+    }
 }
 
 auto Widget::event(jb::core::Event& event) -> bool

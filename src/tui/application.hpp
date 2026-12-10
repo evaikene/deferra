@@ -4,6 +4,7 @@
 
 namespace jb::tui {
 
+struct Rect;
 class Widget;
 
 /// The TUI application and its main-widget registration.
@@ -31,9 +32,15 @@ private:
 
     friend class Widget;
 
-    auto        register_shown_top_level(Widget* widget) -> bool;
+    [[nodiscard]] auto viewport() const -> Rect;
+    void               request_repaint(Rect damage);
+    void               request_full_repaint();
+    void               schedule_render();
+    void               render_frame();
+
+    auto        register_shown_top_level(Widget* widget) const -> bool;
     static auto is_registered_main_widget(Widget const* widget) noexcept -> bool;
-    static void unregister_destroyed_widget(Widget* widget) noexcept;
+    static auto unregister_destroyed_widget(Widget* widget) noexcept -> bool;
 };
 
 } // namespace jb::tui

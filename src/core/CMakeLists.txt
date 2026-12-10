@@ -29,6 +29,7 @@ set(HDRS
     object.hpp
     process.hpp
     result.hpp
+    scope_exit.hpp
     scoped_event_loop.hpp
     shared_data.hpp
     signal.hpp
