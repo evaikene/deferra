@@ -352,7 +352,7 @@ example and supply its endpoint explicitly.
 ### TUI SDK
 
 The experimental `jb::tui` library provides a headless C++20 widget tree with
-geometry, visibility, and typed notifications. The `JB_BUILD_TUI` CMake option
+geometry, visibility, and cell-based painting. The `JB_BUILD_TUI` CMake option
 defaults to `OFF`. These commands build the library and stage the SDK in a
 private prefix.
 
@@ -374,9 +374,22 @@ target_link_libraries(tui_example PRIVATE JobU::tui)
 ```
 
 ```cpp
+#include <jb/core/event_loop_types.hpp>
 #include <jb/tui/application.hpp>
-#include <jb/tui/geometry.hpp>
+#include <jb/tui/events.hpp>
+#include <jb/tui/painter.hpp>
 #include <jb/tui/widget.hpp>
+
+class Border final : public jb::tui::Widget {
+public:
+    using Widget::Widget;
+
+protected:
+    void paint_event(jb::tui::PaintEvent& event) override
+    {
+        event.painter().draw_box(rect());
+    }
+};
 
 int main()
 {
@@ -384,14 +397,19 @@ int main()
     jb::tui::Widget root;
     root.set_geometry({.x = 2, .y = 1, .width = 30, .height = 10});
 
-    auto* child = new jb::tui::Widget{&root};
-    child->set_geometry({.x = 3, .y = 2, .width = 8, .height = 1});
+    auto* child = new Border{&root};
+    child->set_geometry({.x = 3, .y = 2, .width = 8, .height = 4});
     if (!child->show() || !root.show()) {
         return 1;
     }
 
-    auto const expected = jb::tui::Rect{.x = 5, .y = 3, .width = 8, .height = 1};
-    return app.main_widget() == &root && child->is_visible_to_root() && child->screen_rect() == expected ? 0 : 1;
+    // Paint the frame requested by show().
+    if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed) {
+        return 1;
+    }
+
+    child->update();
+    return app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed ? 1 : 0;
 }
 ```
 
@@ -420,6 +438,18 @@ int main()
   from the protected widget handlers. These events are synchronous. Keep the
   widget alive through geometry callbacks and use `delete_later()` to request
   destruction from a callback.
+- **Painting.** A `PaintEvent` lends its painter to the widget for the duration
+  of `paint_event()`. Draw in widget-local coordinates. The painter clips to
+  the widget, its ancestors, and the viewport. For example, `draw_box(rect())`
+  keeps the border anchored to the widget even when only part of it is visible.
+  `event.rect()` gives that visible portion in the same local coordinates.
+- **Repainting.** Call `update()` for the whole widget or `update(local_rect)`
+  for a region. A request that intersects the visible part of the main widget
+  tree schedules a frame on the application thread. Multiple requests coalesce.
+  A request during painting schedules a later pass. A headless test can drive
+  each pass with `process_events(jb::core::EventFlag::Tasks)`, as above.
+  In a running application, `app.exec()` drives the Core event loop. Phase 2
+  presents frames in memory.
 
 ## Operational paths
 
