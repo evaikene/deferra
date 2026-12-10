@@ -63,7 +63,7 @@ auto argument_checks(RecoveryProxy& proxy) -> void
         }
         $badDate = new class extends DateTimeImmutable { public function __construct() {} };
         adminThrows(ValueError::class, fn() => $c->nextScheduleOccurrences($s, $badDate));
-        adminThrows(ValueError::class, fn() => $c->nextScheduleOccurrences($s, new DateTimeImmutable('9999-01-01Z')));
+        adminThrows(ValueError::class, fn() => $c->nextScheduleOccurrences($s, new DateTimeImmutable('+10000-01-01Z')));
         return true;
     )PHP");
     CHECK(proxy.requests == before);

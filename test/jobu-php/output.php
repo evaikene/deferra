@@ -48,7 +48,7 @@ function outputRun(JobU\Queue $queue, string $script, ?JobU\CliJobAttributes $at
 $c = new JobU\Client(OUTPUT_SOCKET);
 $q = $c->createQueue(OUTPUT_PREFIX . 'queue', historyRetention: JobU\Duration::seconds(0));
 $future = new JobU\OnceSchedule(new DateTimeImmutable('2040-01-01Z'));
-$emptyJob = $q->createCliJob(new JobU\CliPayload('/bin/true'), $future);
+$emptyJob = $q->createCliJob(new JobU\CliPayload('/bin/sh', ['-c', 'exit 0']), $future);
 $page = $emptyJob->listRuns(); $page->next(); $zero = $page->items()[0]->load();
 outputCheck($zero->getOutput() === null, 'no attempts');
 

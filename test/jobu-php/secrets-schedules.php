@@ -111,7 +111,15 @@ foreach (['bad cron', '@monthly', str_repeat('*', 513)] as $expression) {
 }
 $error = adminThrows(JobU\Exception::class, fn() => $c->nextScheduleOccurrences(new JobU\CronSchedule('0 0 31 FEB *'), $exact));
 adminCheck($error->getErrorCode() === 'jobu.schedule.no_future_occurrence', 'impossible date');
-$error = adminThrows(JobU\Exception::class, fn() => $c->nextScheduleOccurrences($utc, new DateTimeImmutable('2262-04-11Z')));
+
+// Pick an accepted date whose next midnight exceeds the native clock or wire format range.
+$lastDay = new DateTimeImmutable('9999-12-31Z');
+try {
+    new JobU\TimeRange($lastDay);
+} catch (ValueError) {
+    $lastDay = new DateTimeImmutable('2262-04-11Z');
+}
+$error = adminThrows(JobU\Exception::class, fn() => $c->nextScheduleOccurrences($utc, $lastDay, 1));
 adminCheck($error->getErrorCode() === 'jobu.schedule.out_of_range', 'daemon occurrence range');
 
 // The daemon fixture uses Europe/Tallinn, deliberately different from explicit UTC.

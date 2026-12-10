@@ -188,3 +188,12 @@ else()
         "SKIP: PHP statistics tests require matching Embed and JOBU_PHP_TEST_DAEMON (or the jobud target)")
     set_tests_properties(jobu-php-statistics-test PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: PHP statistics")
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    # The default macOS TMPDIR can make the fixture socket paths too long.
+    set_tests_properties(
+        jobu-php-cli-test jobu-php-restart-test jobu-php-lifecycle-test jobu-php-bridge-test
+        jobu-php-page-test jobu-php-list-test jobu-php-history-test jobu-php-output-test
+        jobu-php-secrets-schedules-test jobu-php-statistics-test
+        PROPERTIES ENVIRONMENT "TMPDIR=/tmp")
+endif()
