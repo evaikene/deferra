@@ -1,10 +1,30 @@
+#include <jb/core/event_loop_types.hpp>
 #include <jb/core/signal.hpp>
 #include <jb/tui/application.hpp>
+#include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/painter.hpp>
+#include <jb/tui/screen_buffer.hpp>
 #include <jb/tui/widget.hpp>
 
 namespace {
+
+auto paints_expected_cells() -> bool
+{
+    jb::tui::ScreenBuffer buffer;
+    buffer.clear({.width = 2, .height = 1}, {});
+
+    jb::tui::Painter         painter{buffer};
+    jb::tui::CellStyle const style{.attributes = jb::tui::TextAttribute::Bold};
+    painter.set_style(style);
+    painter.fill_rect({.x = 1, .width = 1, .height = 1}, U'#');
+
+    auto const& blank = buffer.cell_at({});
+    auto const& mark  = buffer.cell_at({.x = 1});
+    return blank.text.codepoint == U' ' && blank.style == jb::tui::CellStyle{} && mark.text.codepoint == U'#' &&
+           mark.style == style;
+}
 
 class ChildWidget final : public jb::tui::Widget {
 public:
@@ -12,16 +32,27 @@ public:
     using Widget::Widget;
 
     jb::core::Signal<> shown;
+    jb::core::Signal<> painted;
 
 protected:
 
     auto show_event(jb::tui::ShowEvent& /* event */) -> void override { emit(shown); }
+
+    void paint_event(jb::tui::PaintEvent& event) override
+    {
+        event.painter().fill_rect(event.rect(), U'*');
+        emit(painted);
+    }
 };
 
 } // namespace
 
 int main()
 {
+    if (!paints_expected_cells()) {
+        return 5;
+    }
+
     auto const rect = jb::tui::Rect{.x = -2, .y = 3, .width = 5, .height = 4};
     if (rect.right() != 3 || rect.bottom() != 7) {
         return 1;
@@ -29,6 +60,7 @@ int main()
 
     jb::tui::Application app{0, nullptr};
     int                  shows           = 0;
+    int                  paints          = 0;
     bool                 child_destroyed = false;
     {
         jb::tui::Widget root;
@@ -36,6 +68,7 @@ int main()
 
         auto* child = new ChildWidget{&root};
         child->shown.connect(&app, [&shows]() -> void { ++shows; });
+        child->painted.connect(&app, [&paints]() -> void { ++paints; });
         child->destroyed.connect(&app, [&child_destroyed]() -> void { child_destroyed = true; });
         child->set_geometry(rect);
 
@@ -46,6 +79,19 @@ int main()
         auto const expected = jb::tui::Rect{.x = 2, .y = 4, .width = 5, .height = 4};
         if (shows != 1 || !child->is_visible_to_root() || child->screen_rect() != expected) {
             return 3;
+        }
+
+        // Consume the frame requested by show() before testing an explicit repaint.
+        if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed || paints != 1) {
+            return 6;
+        }
+
+        child->update();
+        if (paints != 1) {
+            return 7;
+        }
+        if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed || paints != 2) {
+            return 8;
         }
     }
 
