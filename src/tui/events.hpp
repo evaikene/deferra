@@ -1,5 +1,5 @@
 /// @file events.hpp
-/// @brief Synchronous notifications for changes to widget geometry and effective visibility.
+/// @brief Synchronous widget geometry, visibility and paint notifications.
 ///
 /// Delivery and the reported change are independent of the inherited acceptance flag.
 #pragma once
@@ -9,6 +9,8 @@
 
 namespace jb::tui {
 
+class Painter;
+
 /// Event type IDs reserved for TUI notifications in the core user range.
 struct EventTypes {
     static constexpr jb::core::Event::Type TuiBase = jb::core::Event::User + 10'000;
@@ -16,6 +18,7 @@ struct EventTypes {
     static constexpr auto                  Resize  = TuiBase + 2;
     static constexpr auto                  Show    = TuiBase + 3;
     static constexpr auto                  Hide    = TuiBase + 4;
+    static constexpr auto                  Paint   = TuiBase + 5;
 };
 
 /// Reports a change in widget position and owns copies of both positions.
@@ -75,6 +78,28 @@ public:
     HideEvent()
         : Event(EventTypes::Hide)
     {}
+};
+
+/// Requests painting of the visible part of one widget. Deliver synchronously only.
+class PaintEvent : public jb::core::Event {
+public:
+
+    PaintEvent(Painter& painter, Rect rect)
+        : Event(EventTypes::Paint)
+        , _painter(&painter)
+        , _rect(rect)
+    {}
+
+    /// Borrows the frame's painter for the duration of this callback.
+    [[nodiscard]] auto painter() const -> Painter& { return *_painter; }
+
+    /// Returns the widget-local intersection of the viewport, ancestor clips and widget bounds.
+    [[nodiscard]] auto rect() const -> Rect { return _rect; }
+
+private:
+
+    Painter* _painter;
+    Rect     _rect;
 };
 
 } // namespace jb::tui

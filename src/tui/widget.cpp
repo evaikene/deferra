@@ -442,6 +442,12 @@ auto Widget::event(jb::core::Event& event) -> bool
                 return true;
             }
             break;
+        case EventTypes::Paint:
+            if (auto* notification = dynamic_cast<PaintEvent*>(&event)) {
+                paint_event(*notification);
+                return true;
+            }
+            break;
         default:
             break;
     }
@@ -459,6 +465,9 @@ auto Widget::show_event(ShowEvent& /* event */) -> void
 {}
 
 auto Widget::hide_event(HideEvent& /* event */) -> void
+{}
+
+auto Widget::paint_event(PaintEvent& /* event */) -> void
 {}
 
 } // namespace jb::tui
