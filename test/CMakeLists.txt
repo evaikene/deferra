@@ -54,6 +54,11 @@ if(TARGET tui)
     target_link_libraries(tui-smoke-test PRIVATE JobU::tui)
     add_test(NAME tui-smoke-test COMMAND tui-smoke-test)
 
+    add_executable(tui-text-scanner-test tui-text-scanner-test.cpp)
+    target_include_directories(tui-text-scanner-test PRIVATE ../src/tui)
+    target_link_libraries(tui-text-scanner-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-text-scanner-test COMMAND tui-text-scanner-test)
+
     add_executable(tui-unicode-test tui-unicode-test.cpp)
     target_include_directories(tui-unicode-test PRIVATE ../src/tui)
     target_link_libraries(tui-unicode-test PRIVATE tui Catch2::Catch2WithMain)

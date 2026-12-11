@@ -57,17 +57,22 @@ auto is_format_control(char32_t value) -> bool
 
 auto is_display_safe(char32_t value) -> bool
 {
-    // Reject C0 (including ESC), DEL and C1 even if the host reports a positive width.
-    return is_scalar(value) && value >= 0x20 && (value < 0x7f || value > 0x9f) && value != 0x2028 && value != 0x2029 &&
-           !is_format_control(value);
+    return is_scalar(value) && !is_skippable_display_control(value);
+}
+
+} // namespace
+
+auto is_skippable_display_control(char32_t value) -> bool
+{
+    // Reject controls even when the host assigns a positive width.
+    return value < 0x20 || (value >= 0x7f && value <= 0x9f) || value == 0x2028 || value == 0x2029 ||
+           is_format_control(value);
 }
 
 auto is_combining_diacritic(char32_t value) -> bool
 {
     return value >= 0x0300 && value <= 0x036f;
 }
-
-} // namespace
 
 auto decode_one(std::string_view text) -> std::optional<Utf8Scalar>
 {
