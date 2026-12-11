@@ -146,8 +146,8 @@ auto codepoint_width(char32_t scalar) -> int
         return -1;
     }
 
-    // Keep common cell primitives usable even in the initial C locale.
-    if (scalar <= 0xff || (scalar >= 0x2500 && scalar <= 0x257f) || scalar == 0xfffd) {
+    // Keep common cell primitives and the ellipsis usable even in the initial C locale.
+    if (scalar <= 0xff || scalar == U'…' || (scalar >= 0x2500 && scalar <= 0x257f) || scalar == 0xfffd) {
         return 1;
     }
     if ((scalar >= 0x3400 && scalar <= 0x4dbf) || (scalar >= 0x4e00 && scalar <= 0x9fff)) {
