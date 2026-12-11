@@ -12,6 +12,12 @@ struct Utf8Scalar {
     std::size_t bytes;
 };
 
+/// C0, DEL, C1, line/paragraph separators and Unicode format controls.
+[[nodiscard]] auto is_skippable_display_control(char32_t value) -> bool;
+
+/// The only marks accepted after a display-cluster base.
+[[nodiscard]] auto is_combining_diacritic(char32_t value) -> bool;
+
 /// Decodes only the first scalar. Empty, incomplete and malformed prefixes fail.
 [[nodiscard]] auto decode_one(std::string_view text) -> std::optional<Utf8Scalar>;
 
