@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -28,8 +29,12 @@ TEST_CASE("TUI UTF-8 decodes one bounded scalar and encodes canonical bytes", "[
         auto const scalar = decode_one(text);
         REQUIRE(scalar);
         CHECK(scalar->bytes == text.size());
+
+        // End each truncated prefix at the allocation boundary so ASan can detect an overread.
         for (std::size_t length = 0; length < text.size(); ++length) {
-            CHECK_FALSE(decode_one(text.substr(0, length)));
+            auto prefix = std::make_unique<char[]>(length);
+            text.copy(prefix.get(), length);
+            CHECK_FALSE(decode_one(std::string_view{prefix.get(), length}));
         }
 
         std::string out{"prefix"};
@@ -112,6 +117,8 @@ TEST_CASE("TUI cluster width comes from one printable base", "[tui][unicode]")
         CHECK(codepoint_width(ch) == 1);
     }
     CHECK(codepoint_width(U'界') == 2);
+    CHECK(codepoint_width(U'…') == 1);
+    CHECK(validate_display_cluster("…") == 1);
     CHECK(codepoint_width(U'\u0301') == 0);
     CHECK(validate_display_cluster("e\u0301\u0327") == 1);
     CHECK(validate_display_cluster("界\u0301") == 2);
