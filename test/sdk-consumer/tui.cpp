@@ -59,6 +59,11 @@ int main()
         return 10;
     }
 
+    if (jb::tui::TextMetrics::elided_text("ready", 4) != "rea…" ||
+        jb::tui::TextMetrics::elided_text("\tready", 5, 6, jb::tui::TextElideMode::ElideLeft, "~") != "~ready") {
+        return 11;
+    }
+
     if (!paints_expected_cells()) {
         return 5;
     }

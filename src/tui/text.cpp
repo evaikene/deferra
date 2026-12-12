@@ -5,9 +5,11 @@
 
 #include <jb/core/logging.hpp>
 
+#include <deque>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace jb::tui {
 namespace {
@@ -20,6 +22,69 @@ constexpr auto add_cluster_width(int advance, int width) -> int
 
 // Exercise saturation without constructing a line hundreds of megabytes long.
 static_assert(add_cluster_width(std::numeric_limits<int>::max() - 1, 2) == std::numeric_limits<int>::max());
+
+auto checked_mode(TextElideMode mode) -> TextElideMode
+{
+    switch (mode) {
+        case TextElideMode::ElideNone:
+        case TextElideMode::ElideLeft:
+        case TextElideMode::ElideMiddle:
+        case TextElideMode::ElideRight:
+            return mode;
+    }
+
+    jb::core::log_fatal("TextMetrics: unknown elide mode");
+    return TextElideMode::ElideRight;
+}
+
+struct DisplayPrefix {
+    std::string text;
+    int         width     = 0;
+    bool        truncated = false;
+};
+
+auto scan_prefix(detail::TextScanner& scanner, int budget) -> DisplayPrefix
+{
+    DisplayPrefix prefix;
+    while (auto unit = scanner.next()) {
+        // A saturated width cannot distinguish an exact INT_MAX fit from overflow.
+        if (unit->width > budget - prefix.width) {
+            prefix.truncated = true;
+            break;
+        }
+
+        prefix.text.append(unit->text);
+        prefix.width += unit->width;
+    }
+    return prefix;
+}
+
+void append_suffix(std::string& result, detail::TextScanner& scanner, int budget)
+{
+    struct OwnedUnit {
+        std::string text;
+        int         width;
+    };
+
+    // Keep only the longest fitting suffix seen so far. Copy the scanner's borrowed
+    // bytes before advancing so even moved tabs retain their original expansion.
+    std::deque<OwnedUnit> suffix;
+    int                   remaining = budget;
+    while (auto unit = scanner.next()) {
+        while (!suffix.empty() && unit->width > remaining) {
+            remaining += suffix.front().width;
+            suffix.pop_front();
+        }
+        if (unit->width <= remaining) {
+            suffix.push_back({.text = std::string{unit->text}, .width = unit->width});
+            remaining -= unit->width;
+        }
+    }
+
+    for (auto const& unit : suffix) {
+        result.append(unit.text);
+    }
+}
 
 } // namespace
 
@@ -64,6 +129,65 @@ auto TextMetrics::codepoint_width(char32_t codepoint) -> int
         return 1;
     }
     return width;
+}
+
+auto TextMetrics::elided_text(std::string_view text, int max_width, TextElideMode mode, std::string_view marker)
+    -> std::string
+{
+    return elided_text(text, 0, max_width, mode, marker);
+}
+
+auto TextMetrics::elided_text(std::string_view text,
+                              int              start_column,
+                              int              max_width,
+                              TextElideMode    mode,
+                              std::string_view marker) -> std::string
+{
+    if (max_width <= 0) {
+        return {};
+    }
+    mode = checked_mode(mode);
+
+    detail::TextScanner content{text, {.start_column = start_column}};
+    auto const          origin = content.column();
+    auto                line   = scan_prefix(content, max_width);
+    if (!line.truncated || mode == TextElideMode::ElideNone) {
+        return std::move(line.text);
+    }
+
+    // Expand the marker independently at the validated origin before dividing the budget.
+    detail::TextScanner marker_scanner{marker, {.start_column = origin}};
+    auto                separator = scan_prefix(marker_scanner, max_width);
+    if (separator.truncated) {
+        return std::move(separator.text);
+    }
+    if (separator.width == 0) {
+        separator = {.text = "…", .width = 1};
+    }
+
+    int const available = max_width - separator.width;
+    int       left      = available;
+    if (mode == TextElideMode::ElideLeft) {
+        left = 0;
+    }
+    else if (mode == TextElideMode::ElideMiddle) {
+        left = available / 2;
+    }
+    int const right = available - left;
+
+    // Scan the original bytes again to preserve unit boundaries lost in the expanded line.
+    detail::TextScanner units{text, {.start_column = origin}};
+    std::string         result;
+    if (left > 0) {
+        result = scan_prefix(units, left).text;
+    }
+    result.append(separator.text);
+    if (right > 0) {
+        // The first unit rejected by scan_prefix cannot belong to a fitting suffix
+        // because the original line exceeded the entire budget.
+        append_suffix(result, units, right);
+    }
+    return result;
 }
 
 } // namespace jb::tui
