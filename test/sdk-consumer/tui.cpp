@@ -6,6 +6,7 @@
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
+#include <jb/tui/text.hpp>
 #include <jb/tui/widget.hpp>
 
 namespace {
@@ -49,6 +50,10 @@ protected:
 
 int main()
 {
+    if (jb::tui::TextSanitizer::sanitize_for_display("\x1b[32mready\x1b[0m\r\n\tok") != "ready\n\tok") {
+        return 9;
+    }
+
     if (!paints_expected_cells()) {
         return 5;
     }
