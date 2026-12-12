@@ -54,6 +54,11 @@ int main()
         return 9;
     }
 
+    if (jb::tui::TextMetrics::width("a\tb") != 9 || jb::tui::TextMetrics::width("\tb", 5) != 4 ||
+        jb::tui::TextMetrics::codepoint_width(U'界') != 2) {
+        return 10;
+    }
+
     if (!paints_expected_cells()) {
         return 5;
     }
