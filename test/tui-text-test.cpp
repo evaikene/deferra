@@ -1,4 +1,5 @@
 #include "support/operational_log_capture.hpp"
+#include "text_priv.hpp"
 
 #include <jb/core/logging.hpp>
 #include <jb/tui/text.hpp>
@@ -6,16 +7,60 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
 
 using namespace std::string_view_literals;
+using jb::tui::AlignBottom;
+using jb::tui::AlignHCenter;
+using jb::tui::AlignLeft;
+using jb::tui::Alignment;
+using jb::tui::AlignRight;
+using jb::tui::AlignTop;
+using jb::tui::AlignVCenter;
 using jb::tui::TextElideMode;
+using jb::tui::detail::normalize_alignment;
 using enum jb::tui::TextElideMode;
 using jb::tui::TextMetrics;
 using jb::tui::TextSanitizer;
+
+TEST_CASE("Alignment preserves each selected axis and defaults missing choices", "[tui][text]")
+{
+    jb::test::OperationalLogGuard logs;
+    CHECK(normalize_alignment({}).bits() == (AlignLeft | AlignTop).bits());
+    for (auto horizontal : {AlignLeft, AlignRight, AlignHCenter}) {
+        CHECK(normalize_alignment(horizontal).bits() == (horizontal | AlignTop).bits());
+        for (auto vertical : {AlignTop, AlignBottom, AlignVCenter}) {
+            auto const both = horizontal | vertical;
+            CHECK(normalize_alignment(both).bits() == both.bits());
+        }
+    }
+    CHECK(normalize_alignment(AlignBottom).bits() == (AlignLeft | AlignBottom).bits());
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Alignment reports unknown bits and defaults only conflicting axes", "[tui][text]")
+{
+    auto const check_invalid = [](Alignment input, Alignment expected, std::size_t errors) {
+        jb::test::OperationalLogGuard logs;
+        CHECK(normalize_alignment(input).bits() == expected.bits());
+        auto const records = logs.capture->records();
+        REQUIRE(records.size() == errors);
+        for (auto const& record : records) {
+            CHECK(record.level == jb::core::LogLevel::Fatal);
+        }
+    };
+
+    constexpr Alignment unknown{0x8000U};
+    check_invalid(unknown, AlignLeft | AlignTop, 1);
+    check_invalid(unknown | AlignRight | AlignBottom, AlignRight | AlignBottom, 1);
+    check_invalid(AlignRight | AlignHCenter | AlignBottom, AlignLeft | AlignBottom, 1);
+    check_invalid(AlignRight | AlignTop | AlignBottom | AlignVCenter, AlignRight | AlignTop, 1);
+    check_invalid(unknown | AlignLeft | AlignRight | AlignBottom | AlignVCenter, AlignLeft | AlignTop, 3);
+}
 
 TEST_CASE("TUI sanitizer preserves printable clusters and returns owned text", "[tui][text]")
 {

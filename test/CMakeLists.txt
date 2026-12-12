@@ -55,6 +55,7 @@ if(TARGET tui)
     add_test(NAME tui-smoke-test COMMAND tui-smoke-test)
 
     add_executable(tui-text-test tui-text-test.cpp)
+    target_include_directories(tui-text-test PRIVATE ../src/tui)
     target_link_libraries(tui-text-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-text-test COMMAND tui-text-test)
 

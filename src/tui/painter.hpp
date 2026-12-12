@@ -4,6 +4,7 @@
 #include <jb/tui/geometry.hpp>
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace jb::tui {
@@ -67,6 +68,16 @@ public:
     /// Invalid writes log fatal and leave the grid intact. Repairing an overwritten wide glyph
     /// may clear its other half to a default space just outside the clip.
     void draw_cell(Point pos, Cell const& cell);
+
+    /// Draws the first line of UTF-8 text in the current style, leaving unused cells
+    /// intact except for wide-cell repairs as in draw_cell(). Skips terminal sequences
+    /// and forbidden controls, replaces malformed or unsupported glyphs with U+FFFD,
+    /// and stops at the first CR or LF outside a skipped sequence.
+    ///
+    /// Tabs advance to eight-column stops starting from local pos.x. A negative pos.x
+    /// uses zero for tab calculations only. Clipping skips whole glyphs and tabs
+    /// without shifting subsequent text. The painter state is unchanged.
+    void draw_text(Point pos, std::string_view text);
 
     /// Fills the visible rectangle with the current style. A glyph that is not printable
     /// in one column logs fatal and falls back to a space if execution continues.

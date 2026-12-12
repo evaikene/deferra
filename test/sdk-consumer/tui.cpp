@@ -11,20 +11,27 @@
 
 namespace {
 
+constexpr auto alignment = jb::tui::AlignRight | jb::tui::AlignVCenter;
+static_assert(alignment.test(jb::tui::AlignmentFlag::AlignRight));
+static_assert(alignment.test(jb::tui::AlignmentFlag::AlignVCenter));
+
 auto paints_expected_cells() -> bool
 {
     jb::tui::ScreenBuffer buffer;
-    buffer.clear({.width = 2, .height = 1}, {});
+    buffer.clear({.width = 3, .height = 1}, {});
 
     jb::tui::Painter         painter{buffer};
     jb::tui::CellStyle const style{.attributes = jb::tui::TextAttribute::Bold};
     painter.set_style(style);
     painter.fill_rect({.x = 1, .width = 1, .height = 1}, U'#');
+    painter.draw_text(jb::tui::Point{.x = 2}, "e\u0301");
 
-    auto const& blank = buffer.cell_at({});
-    auto const& mark  = buffer.cell_at({.x = 1});
+    auto const& blank  = buffer.cell_at({});
+    auto const& mark   = buffer.cell_at({.x = 1});
+    auto const& letter = buffer.cell_at({.x = 2});
     return blank.text.codepoint == U' ' && blank.style == jb::tui::CellStyle{} && mark.text.codepoint == U'#' &&
-           mark.style == style;
+           mark.style == style && letter.style == style && letter.text.kind == jb::tui::CellText::Kind::ClusterRef &&
+           buffer.cluster(letter.text.cluster_id) == "e\u0301";
 }
 
 class ChildWidget final : public jb::tui::Widget {
