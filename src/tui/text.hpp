@@ -1,5 +1,7 @@
 #pragma once
 
+#include <jb/core/enum_bitmask.hpp>
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -27,6 +29,29 @@ enum class TextElideMode : std::uint8_t {
     ElideMiddle, ///< Split the remaining columns equally, giving the suffix any odd column.
     ElideRight   ///< Put the marker after the retained prefix.
 };
+
+/// Horizontal and vertical placement of a line of text.
+enum class AlignmentFlag : std::uint16_t { // NOLINT(performance-enum-size) Keep the public mask 16 bits wide.
+    AlignLeft    = 1U << 0,
+    AlignRight   = 1U << 1,
+    AlignHCenter = 1U << 2,
+    AlignTop     = 1U << 3,
+    AlignBottom  = 1U << 4,
+    AlignVCenter = 1U << 5,
+};
+
+/// Combine at most one choice per axis, e.g. AlignRight | AlignVCenter.
+/// Missing axes default to left and top. Unknown bits and conflicting choices
+/// log fatal errors. If logging returns, unknown bits are discarded and only
+/// the conflicting axes revert to their defaults.
+using Alignment = jb::core::enum_bitmask<AlignmentFlag>;
+
+inline constexpr Alignment AlignLeft{AlignmentFlag::AlignLeft};
+inline constexpr Alignment AlignRight{AlignmentFlag::AlignRight};
+inline constexpr Alignment AlignHCenter{AlignmentFlag::AlignHCenter};
+inline constexpr Alignment AlignTop{AlignmentFlag::AlignTop};
+inline constexpr Alignment AlignBottom{AlignmentFlag::AlignBottom};
+inline constexpr Alignment AlignVCenter{AlignmentFlag::AlignVCenter};
 
 /// Measures and shortens text in terminal columns. Outside the fixed width ranges, glyph
 /// support and width depend on LC_CTYPE.

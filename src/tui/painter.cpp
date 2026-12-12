@@ -1,6 +1,7 @@
 #include "painter.hpp"
 
 #include "geometry_priv.hpp"
+#include "text_scanner_priv.hpp"
 #include "unicode_priv.hpp"
 
 #include <jb/core/logging.hpp>
@@ -11,7 +12,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace jb::tui {
 namespace {
@@ -29,6 +33,47 @@ auto printable_glyph(char32_t glyph, char32_t fallback) -> char32_t
         return fallback;
     }
     return glyph;
+}
+
+// A saved clip can outlive a buffer resize. Intersect once per row before
+// narrowing screen coordinates or allocating any cluster IDs.
+auto visible_row(ScreenBuffer const& buffer, Rect const& clip, std::int64_t y) -> Rect
+{
+    auto const size = buffer.size();
+    if (y >= size.height) {
+        return {};
+    }
+    return priv::clipped_rect(clip, 0, y, size.width, 1);
+}
+
+void write_visible_cell(ScreenBuffer& buffer, std::int64_t x, int y, Cell const& cell)
+{
+    buffer.set_cell({.x = static_cast<int>(x), .y = y}, cell, {});
+}
+
+struct PendingCluster {
+    std::int64_t x;
+    std::uint8_t width;
+    std::string  text;
+};
+
+void write_inline_unit(ScreenBuffer&                 buffer,
+                       std::int64_t                  x,
+                       int                           y,
+                       detail::DisplayCluster const& unit,
+                       CellStyle const&              style)
+{
+    if (unit.kind == detail::DisplayClusterKind::Tab) {
+        for (int i = 0; i < unit.width; ++i) {
+            write_visible_cell(buffer, x + i, y, Cell{.style = style});
+        }
+        return;
+    }
+
+    Cell const cell{.text  = {.codepoint = unit.codepoint},
+                    .style = style,
+                    .width = static_cast<std::uint8_t>(unit.width)};
+    write_visible_cell(buffer, x, y, cell);
 }
 
 void tile_rect(ScreenBuffer& buffer, Rect const& visible, Cell const& tile)
@@ -113,18 +158,67 @@ void Painter::intersect_clip_rect(Rect const& local_rect)
 
 void Painter::draw_cell(Point pos, Cell const& cell)
 {
-    auto const  x    = std::int64_t{pos.x} + _state.translation.x;
-    auto const  y    = std::int64_t{pos.y} + _state.translation.y;
-    auto const& clip = _state.screen_clip;
-    auto const  size = _buffer.size();
+    auto const x   = std::int64_t{pos.x} + _state.translation.x;
+    auto const row = visible_row(_buffer, _state.screen_clip, std::int64_t{pos.y} + _state.translation.y);
 
     // Check both columns before the buffer can repair an existing pair.
-    auto const last_column = cell.width == 2 ? x + 1 : x;
-    if (x < clip.x || last_column >= std::min(clip.right(), size.width) || y < clip.y ||
-        y >= std::min(clip.bottom(), size.height)) {
+    auto const width = cell.width == 2 ? 2 : 1;
+    if (x >= row.x && x + width <= row.right()) {
+        write_visible_cell(_buffer, x, row.y, cell);
+    }
+}
+
+void Painter::draw_text(Point pos, std::string_view text)
+{
+    auto const row   = visible_row(_buffer, _state.screen_clip, std::int64_t{pos.y} + _state.translation.y);
+    auto const right = row.right();
+    auto       x     = std::int64_t{pos.x} + _state.translation.x;
+    if (row.empty() || x >= right) {
         return;
     }
-    _buffer.set_cell({.x = static_cast<int>(x), .y = static_cast<int>(y)}, cell, {});
+
+    detail::TextScanner scanner{
+        text,
+        {.mode = detail::TextScanMode::SingleLine, .start_column = std::max(0, pos.x)}
+    };
+    std::vector<PendingCluster> pending;
+
+    // Scanner columns saturate, and even a local pen past INT_MAX can be on screen.
+    // Advance by whole units, including those straddling the left edge.
+    while (auto unit = scanner.next()) {
+        if (x + unit->width > right) {
+            break;
+        }
+        if (x >= row.x) {
+            if (unit->kind == detail::DisplayClusterKind::Text && !unit->single_codepoint) {
+                // The input can borrow a buffer cluster. Growing the pool mid-scan
+                // would invalidate unread bytes, so own just the visible clusters.
+                pending.push_back(
+                    {.x = x, .width = static_cast<std::uint8_t>(unit->width), .text = std::string{unit->text}});
+            }
+            else {
+                write_inline_unit(_buffer, x, row.y, *unit, _state.style);
+            }
+        }
+        x += unit->width;
+        if (x == right) {
+            break;
+        }
+    }
+
+    // Display units occupy disjoint spans, so delayed writes cannot overlap earlier ones.
+    for (auto const& cluster : pending) {
+        auto const id = _buffer.store_cluster(cluster.text);
+        if (id == 0) {
+            break;
+        }
+        Cell const cell{
+            .text  = {.kind = CellText::Kind::ClusterRef, .cluster_id = id},
+            .style = _state.style,
+            .width = cluster.width
+        };
+        write_visible_cell(_buffer, cluster.x, row.y, cell);
+    }
 }
 
 auto Painter::visible_rect(Rect const& local_rect) const -> Rect

@@ -6,6 +6,7 @@
 #include <jb/tui/cell.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/screen_buffer.hpp>
+#include <jb/tui/text.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -278,6 +279,185 @@ TEST_CASE("Painter checks the current row bounds before handing a write to the b
     painter.draw_cell({.x = 2}, {});
     painter.draw_cell({.y = 1}, {});
     CHECK(buffer.cell_at({.x = 1}).text.codepoint == U'.');
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter draws only the sanitized first line in the current style", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 8, .height = 3}, marker);
+    Painter painter{buffer};
+    painter.set_style(ink);
+    OperationalLogGuard logs;
+
+    painter.draw_text({.x = 1}, "\x1b[31mä\x1b[0m\b\u202e\xffZ\x1b]title\nhidden\a!\r\nmore");
+    painter.draw_text({.y = 1}, "\u0301e\x1b[0m\u0301\nmore");
+    painter.draw_text({.y = 2}, "\x1bPpayload\x1b\\A\rmore");
+    painter.draw_text({}, "\x1b]unterminated");
+    painter.draw_text({}, {});
+
+    check_row(buffer, 0, U".ä�Z!...");
+    check_row(buffer, 1, U"�e�.....");
+    check_row(buffer, 2, U"A.......");
+    for (int x = 0; x < buffer.size().width; ++x) {
+        CHECK(buffer.cell_at({.x = x}).style == (x >= 1 && x <= 4 ? ink : CellStyle{}));
+    }
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter stores combining clusters and preserves both columns of wide glyphs", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 5, .height = 1}, marker);
+    Painter painter{buffer};
+    painter.set_style(ink);
+    painter.draw_text({}, "e\u0301\u036f界海\u0301");
+
+    auto const& narrow = buffer.cell_at({});
+    REQUIRE(narrow.text.kind == CellText::Kind::ClusterRef);
+    CHECK(narrow.width == 1);
+    CHECK(buffer.cluster(narrow.text.cluster_id) == "e\u0301\u036f");
+
+    auto const& scalar = buffer.cell_at({.x = 1});
+    CHECK(scalar.text.kind == CellText::Kind::CodePoint);
+    CHECK(scalar.text.codepoint == U'界');
+    CHECK(scalar.width == 2);
+
+    auto const& cluster = buffer.cell_at({.x = 3});
+    REQUIRE(cluster.text.kind == CellText::Kind::ClusterRef);
+    CHECK(cluster.width == 2);
+    CHECK(buffer.cluster(cluster.text.cluster_id) == "海\u0301");
+    for (int x : {2, 4}) {
+        auto const& continuation = buffer.cell_at({.x = x});
+        CHECK(continuation.text.kind == CellText::Kind::Empty);
+        CHECK(continuation.width == 0);
+    }
+    for (int x = 0; x < buffer.size().width; ++x) {
+        CHECK(buffer.cell_at({.x = x}).style == ink);
+    }
+
+    // Overwriting the continuation still repairs its partner outside the clip.
+    painter.intersect_clip_rect({.x = 4, .width = 1, .height = 1});
+    painter.draw_text({.x = 4}, "X");
+    CHECK(cluster.width == 1);
+    CHECK(cluster.text.codepoint == U' ');
+    CHECK(cluster.style == CellStyle{});
+    CHECK(buffer.cell_at({.x = 4}).text.codepoint == U'X');
+}
+
+TEST_CASE("Painter can finish scanning a partial cluster borrowed from its target", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 2, .height = 1}, marker);
+    auto const id = buffer.store_cluster("e\u0301\u0302");
+    Painter    painter{buffer};
+
+    // The second mark is truncated. Storing the first cluster can relocate the input.
+    painter.draw_text({}, buffer.cluster(id).substr(0, 4));
+
+    auto const& first = buffer.cell_at({});
+    REQUIRE(first.text.kind == CellText::Kind::ClusterRef);
+    CHECK(buffer.cluster(first.text.cluster_id) == "e\u0301");
+    auto const& second = buffer.cell_at({.x = 1});
+    CHECK(second.text.kind == CellText::Kind::CodePoint);
+    CHECK(second.text.codepoint == U'�');
+}
+
+TEST_CASE("Painter expands whole tabs from the local origin independently of translation", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 10, .height = 3}, marker);
+    Painter painter{buffer};
+    painter.set_style(ink);
+    OperationalLogGuard logs;
+
+    painter.set_translation({.x = -3});
+    painter.draw_text({.x = 5}, "\tB");
+    check_row(buffer, 0, U"..   B....");
+    for (int x = 2; x < 2 + jb::tui::TextMetrics::width("\tB", 5); ++x) {
+        CHECK(buffer.cell_at({.x = x}).style == ink);
+    }
+
+    // At a negative origin the tab spans eight cells, but its left edge is hidden.
+    painter.set_translation({});
+    painter.draw_text({.x = -2, .y = 1}, "\tX");
+    check_row(buffer, 1, U"......X...");
+
+    painter.intersect_clip_rect({.width = 7, .height = 3});
+    painter.draw_text({.x = 4, .y = 2}, "A\tB");
+    check_row(buffer, 2, U"....A.....");
+    CHECK(buffer.store_cluster("a") == 1);
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter clips whole text units under nested clips without consuming hidden IDs or state", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 9, .height = 3}, marker);
+    Painter             painter{buffer};
+    OperationalLogGuard logs;
+    painter.save();
+    painter.translate({.x = 1, .y = 1});
+    painter.set_style(ink);
+    painter.intersect_clip_rect({.width = 6, .height = 2});
+    painter.intersect_clip_rect({.x = 1, .width = 7, .height = 1});
+
+    // Only screen columns [2, 7) are visible. Both wide clusters straddle an edge.
+    painter.draw_text({}, "界\u0301ABC海\u0301Z");
+    painter.draw_text({.x = 1, .y = 1}, "e\u0301");
+    check_row(buffer, 0, U".........");
+    check_row(buffer, 1, U"...ABC...");
+    check_row(buffer, 2, U".........");
+    CHECK(buffer.store_cluster("a") == 1);
+    CHECK(painter.style() == ink);
+    CHECK(painter.translation() == Point{.x = 1, .y = 1});
+    CHECK(painter.clip_rect() == Rect{.x = 1, .width = 5, .height = 1});
+
+    painter.restore();
+    CHECK(painter.style() == CellStyle{});
+    CHECK(painter.translation() == Point{});
+    CHECK(painter.clip_rect() == buffer.rect());
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter checks current buffer bounds before storing text clusters", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 8, .height = 2}, {});
+    Painter painter{buffer};
+    buffer.clear({.width = 3, .height = 1}, marker);
+    OperationalLogGuard logs;
+
+    painter.draw_text({.y = 1}, "e\u0301");
+    painter.draw_text({.x = 1}, "A界\u0301");
+    painter.draw_text({.x = 3}, "e\u0301");
+    painter.intersect_clip_rect({});
+    painter.draw_text({}, "e\u0301");
+    check_row(buffer, 0, U".A.");
+    CHECK(buffer.store_cluster("a") == 1);
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter advances beyond saturated scanner columns without narrowing local positions", "[tui][painter]")
+{
+    constexpr auto low  = std::numeric_limits<int>::min();
+    constexpr auto high = std::numeric_limits<int>::max();
+    ScreenBuffer   buffer;
+    buffer.clear({.width = 11, .height = 2}, marker);
+    Painter             painter{buffer};
+    OperationalLogGuard logs;
+
+    painter.set_translation({.x = -high, .y = -high});
+    painter.draw_text({.x = high, .y = high}, "AB\tC");
+    painter.draw_text({.x = low, .y = high}, "X");
+    painter.draw_text({.x = high, .y = low}, "Y");
+    check_row(buffer, 0, U"AB       C.");
+
+    painter.set_translation({.x = high, .y = high});
+    painter.draw_text({.x = low, .y = 1 - high}, "XYZ");
+    painter.draw_text({.x = high, .y = 1 - high}, "X");
+    painter.draw_text({.x = low, .y = high}, "XY");
+    check_row(buffer, 1, U"YZ.........");
     CHECK(logs.capture->records().empty());
 }
 

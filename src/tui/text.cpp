@@ -1,10 +1,12 @@
 #include "text.hpp"
 
+#include "text_priv.hpp"
 #include "text_scanner_priv.hpp"
 #include "unicode_priv.hpp"
 
 #include <jb/core/logging.hpp>
 
+#include <bit>
 #include <deque>
 #include <limits>
 #include <string>
@@ -13,6 +15,18 @@
 
 namespace jb::tui {
 namespace {
+
+auto normalize_axis(Alignment choices, Alignment fallback) -> Alignment
+{
+    if (choices.none()) {
+        return fallback;
+    }
+    if (!std::has_single_bit(choices.bits())) {
+        jb::core::log_fatal("Alignment: conflicting choices on the same axis");
+        return fallback;
+    }
+    return choices;
+}
 
 constexpr auto add_cluster_width(int advance, int width) -> int
 {
@@ -87,6 +101,19 @@ void append_suffix(std::string& result, detail::TextScanner& scanner, int budget
 }
 
 } // namespace
+
+auto detail::normalize_alignment(Alignment alignment) -> Alignment
+{
+    constexpr auto horizontal = AlignLeft | AlignRight | AlignHCenter;
+    constexpr auto vertical   = AlignTop | AlignBottom | AlignVCenter;
+    if ((alignment & ~(horizontal | vertical)).any()) {
+        jb::core::log_fatal("Alignment: unknown bits");
+    }
+
+    auto const x = normalize_axis(alignment & horizontal, AlignLeft);
+    auto const y = normalize_axis(alignment & vertical, AlignTop);
+    return x | y;
+}
 
 auto TextSanitizer::sanitize_for_display(std::string_view text) -> std::string
 {
