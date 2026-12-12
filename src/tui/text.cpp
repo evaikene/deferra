@@ -37,20 +37,6 @@ constexpr auto add_cluster_width(int advance, int width) -> int
 // Exercise saturation without constructing a line hundreds of megabytes long.
 static_assert(add_cluster_width(std::numeric_limits<int>::max() - 1, 2) == std::numeric_limits<int>::max());
 
-auto checked_mode(TextElideMode mode) -> TextElideMode
-{
-    switch (mode) {
-        case TextElideMode::ElideNone:
-        case TextElideMode::ElideLeft:
-        case TextElideMode::ElideMiddle:
-        case TextElideMode::ElideRight:
-            return mode;
-    }
-
-    jb::core::log_fatal("TextMetrics: unknown elide mode");
-    return TextElideMode::ElideRight;
-}
-
 struct DisplayPrefix {
     std::string text;
     int         width     = 0;
@@ -115,6 +101,20 @@ auto detail::normalize_alignment(Alignment alignment) -> Alignment
     return x | y;
 }
 
+auto detail::checked_elide_mode(TextElideMode mode) -> TextElideMode
+{
+    switch (mode) {
+        case TextElideMode::ElideNone:
+        case TextElideMode::ElideLeft:
+        case TextElideMode::ElideMiddle:
+        case TextElideMode::ElideRight:
+            return mode;
+    }
+
+    jb::core::log_fatal("TextElideMode: unknown elide mode");
+    return TextElideMode::ElideRight;
+}
+
 auto TextSanitizer::sanitize_for_display(std::string_view text) -> std::string
 {
     std::string result;
@@ -173,7 +173,7 @@ auto TextMetrics::elided_text(std::string_view text,
     if (max_width <= 0) {
         return {};
     }
-    mode = checked_mode(mode);
+    mode = detail::checked_elide_mode(mode);
 
     detail::TextScanner content{text, {.start_column = start_column}};
     auto const          origin = content.column();

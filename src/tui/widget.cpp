@@ -159,7 +159,11 @@ private:
 };
 
 Widget::Widget(Widget* parent)
-    : Object(*new priv::WidgetPrivate, parent)
+    : Widget(*new priv::WidgetPrivate, parent)
+{}
+
+Widget::Widget(priv::WidgetPrivate& data, Widget* parent)
+    : Object(data, parent)
 {}
 
 Widget::~Widget()
@@ -279,6 +283,16 @@ auto Widget::width() const -> int
 auto Widget::height() const -> int
 {
     return geometry().height;
+}
+
+auto Widget::size_hint() const -> Size
+{
+    return {};
+}
+
+auto Widget::minimum_size_hint() const -> Size
+{
+    return {};
 }
 
 auto Widget::rect() const -> Rect

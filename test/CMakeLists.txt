@@ -31,6 +31,11 @@ if(TARGET tui)
     target_link_libraries(tui-invalidation-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-invalidation-test COMMAND tui-invalidation-test)
 
+    add_executable(tui-label-test tui-label-test.cpp)
+    target_include_directories(tui-label-test PRIVATE ../src/tui)
+    target_link_libraries(tui-label-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-label-test COMMAND tui-label-test)
+
     add_executable(tui-paint-event-test tui-paint-event-test.cpp)
     target_include_directories(tui-paint-event-test PRIVATE ../src/tui)
     target_link_libraries(tui-paint-event-test PRIVATE tui Catch2::Catch2WithMain)
