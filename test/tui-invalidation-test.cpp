@@ -8,8 +8,10 @@
 #include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/label.hpp>
 #include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
+#include <jb/tui/text.hpp>
 #include <jb/tui/widget.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -22,10 +24,12 @@
 
 using jb::core::EventFlag;
 using jb::tui::Application;
+using jb::tui::Label;
 using jb::tui::PaintEvent;
 using jb::tui::Rect;
 using jb::tui::ScreenBuffer;
 using jb::tui::Size;
+using jb::tui::TextElideMode;
 using jb::tui::Widget;
 
 namespace {
@@ -41,6 +45,11 @@ public:
     auto pending_damage() const -> std::optional<Rect>
     {
         return d_ptr<jb::tui::priv::ApplicationPrivate const>()->pending_dirty;
+    }
+
+    auto render_queued() const -> bool
+    {
+        return !d_ptr<jb::tui::priv::ApplicationPrivate const>()->queued_render.expired();
     }
 
     auto frame() const -> ScreenBuffer const&
@@ -88,6 +97,83 @@ auto add_child(Widget& parent, Rect bounds, char32_t glyph) -> PaintedWidget*
 }
 
 } // namespace
+
+TEST_CASE("Label property changes repaint on the next frame without resizing", "[tui][label][invalidation]")
+{
+    FrameProbe    app;
+    int           paints = 0;
+    PaintedWidget root{U'.'};
+    root.count_paints(paints);
+    root.resize({.width = 7, .height = 1});
+    auto*      label = new Label{"abcdef", &root};
+    Rect const bounds{.x = 1, .width = 5, .height = 1};
+    label->set_geometry(bounds);
+    REQUIRE(label->show());
+    REQUIRE(root.show());
+    app.pump();
+    REQUIRE(app.row() == U".abcd….");
+    REQUIRE(paints == 1);
+
+    // Omitting the horizontal axis still selects the initial left alignment.
+    label->set_text("abcdef");
+    label->set_alignment(jb::tui::AlignVCenter);
+    label->set_text_elide_mode(TextElideMode::ElideRight);
+    CHECK_FALSE(app.pending_damage());
+    CHECK_FALSE(app.render_queued());
+    app.pump();
+    CHECK(paints == 1);
+
+    label->set_text_elide_mode(TextElideMode::ElideLeft);
+    CHECK(app.row() == U".abcd….");
+    app.pump();
+    CHECK(app.row() == U".…cdef.");
+    CHECK(paints == 2);
+
+    // Coalesce both changes and expose the parent's background under the old text.
+    label->set_text("longer still");
+    label->set_text("ok");
+    CHECK(app.pending_damage() == bounds);
+    CHECK(app.row() == U".…cdef.");
+    app.pump();
+    CHECK(app.row() == U".ok....");
+    CHECK(paints == 3);
+
+    label->set_alignment(jb::tui::AlignRight);
+    CHECK(app.row() == U".ok....");
+    app.pump();
+    CHECK(app.row() == U"....ok.");
+    CHECK(paints == 4);
+    CHECK(label->geometry() == bounds);
+    CHECK_FALSE(app.render_queued());
+}
+
+TEST_CASE("Hidden label changes wait for the next show", "[tui][label][invalidation]")
+{
+    FrameProbe app;
+    Widget     root;
+    root.resize({.width = 5, .height = 2});
+    auto* label = new Label{"old", &root};
+    label->resize(root.size());
+    REQUIRE(label->show());
+    REQUIRE(root.show());
+    app.pump();
+    REQUIRE(app.row() == U"old  ");
+
+    label->hide();
+    app.pump();
+    REQUIRE(app.row() == U"     ");
+
+    label->set_text("abcdef");
+    label->set_alignment(jb::tui::AlignBottom);
+    label->set_text_elide_mode(TextElideMode::ElideMiddle);
+    CHECK_FALSE(app.pending_damage());
+    CHECK_FALSE(app.render_queued());
+
+    REQUIRE(label->show());
+    app.pump();
+    CHECK(app.row() == U"     ");
+    CHECK(app.row(1) == U"ab…ef");
+}
 
 TEST_CASE("Widget updates coalesce in screen coordinates after clipping each ancestor", "[tui][invalidation]")
 {

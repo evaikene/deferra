@@ -16,7 +16,8 @@ class ShowEvent;
 
 namespace priv {
 struct PaintRecipient;
-}
+struct WidgetPrivate;
+} // namespace priv
 
 /// A TUI object whose widget parent also owns it in the core object tree.
 /// Parent-owned widgets must be heap-allocated. Use Widget::set_parent() for
@@ -60,6 +61,12 @@ public:
     [[nodiscard]] auto size() const -> Size;
     [[nodiscard]] auto width() const -> int;
     [[nodiscard]] auto height() const -> int;
+
+    /// Returns the preferred size, defaulting to {0, 0}. Hints do not change geometry.
+    [[nodiscard]] virtual auto size_hint() const -> Size;
+
+    /// Returns the suggested minimum size, defaulting to {0, 0}. Manual resizing ignores this hint.
+    [[nodiscard]] virtual auto minimum_size_hint() const -> Size;
 
     /// Returns the local rectangle with origin (0, 0).
     [[nodiscard]] auto rect() const -> Rect;
@@ -134,6 +141,11 @@ public:
     jb::core::Signal<bool> visible_changed;
 
 protected:
+
+    /// Transfers ownership of a single heap-allocated private block to Object.
+    /// Derive the block from priv::WidgetPrivate in <jb/tui/widget_priv.hpp>.
+    /// Bind any owner back-reference only after this constructor returns.
+    explicit Widget(priv::WidgetPrivate& data, Widget* parent = nullptr);
 
     virtual auto move_event(MoveEvent& event) -> void;
     virtual auto resize_event(ResizeEvent& event) -> void;
