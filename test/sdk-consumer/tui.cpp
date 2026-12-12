@@ -18,13 +18,25 @@ static_assert(alignment.test(jb::tui::AlignmentFlag::AlignVCenter));
 auto paints_expected_cells() -> bool
 {
     jb::tui::ScreenBuffer buffer;
-    buffer.clear({.width = 3, .height = 1}, {});
+    buffer.clear({.width = 3, .height = 4}, {});
 
     jb::tui::Painter         painter{buffer};
     jb::tui::CellStyle const style{.attributes = jb::tui::TextAttribute::Bold};
     painter.set_style(style);
     painter.fill_rect({.x = 1, .width = 1, .height = 1}, U'#');
     painter.draw_text(jb::tui::Point{.x = 2}, "e\u0301");
+
+    // Keeping 'A' and the marker leaves only one column, too little for the wide glyph.
+    painter.draw_text(jb::tui::Rect{.y = 1, .width = 3, .height = 3},
+                      "A界B",
+                      alignment,
+                      jb::tui::TextElideMode::ElideRight);
+    auto const& prefix   = buffer.cell_at({.x = 1, .y = 2});
+    auto const& ellipsis = buffer.cell_at({.x = 2, .y = 2});
+    if (buffer.cell_at({.y = 2}).text.codepoint != U' ' || prefix.text.codepoint != U'A' ||
+        ellipsis.text.codepoint != U'…' || prefix.style != style || ellipsis.style != style) {
+        return false;
+    }
 
     auto const& blank  = buffer.cell_at({});
     auto const& mark   = buffer.cell_at({.x = 1});
