@@ -1,9 +1,11 @@
+#include <jb/core/application.hpp>
 #include <jb/core/event_loop_types.hpp>
 #include <jb/core/signal.hpp>
 #include <jb/tui/application.hpp>
 #include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/label.hpp>
 #include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
 #include <jb/tui/text.hpp>
@@ -45,6 +47,49 @@ auto paints_expected_cells() -> bool
            mark.style == style && letter.style == style && letter.text.kind == jb::tui::CellText::Kind::ClusterRef &&
            buffer.cluster(letter.text.cluster_id) == "e\u0301";
 }
+
+auto label_paints_expected_line() -> bool
+{
+    jb::tui::Label label{"\x1b[32m界abc\x1b[0m\nignored"};
+    label.resize({.width = 3, .height = 3});
+
+    jb::tui::Widget const& widget = label;
+    if (widget.size_hint() != jb::tui::Size{.width = 5, .height = 1} ||
+        widget.minimum_size_hint() != jb::tui::Size{.width = 1, .height = 1}) {
+        return false;
+    }
+
+    // Synchronous delivery lets us inspect the label's output in our own buffer.
+    jb::tui::ScreenBuffer buffer;
+    buffer.clear(label.size(), {});
+    jb::tui::Painter         painter{buffer};
+    jb::tui::CellStyle const style{.attributes = jb::tui::TextAttribute::Bold};
+    painter.set_style(style);
+    jb::tui::PaintEvent event{painter, label.rect()};
+    if (!jb::core::Application::send_event(&label, event)) {
+        return false;
+    }
+
+    auto const& wide   = buffer.cell_at({.y = 1});
+    auto const& marker = buffer.cell_at({.x = 2, .y = 1});
+    return wide.text.codepoint == U'界' && wide.width == 2 && wide.style == style &&
+           buffer.cell_at({.x = 1, .y = 1}).width == 0 && marker.text.codepoint == U'…' && marker.style == style &&
+           buffer.cell_at({}).text.codepoint == U' ' && buffer.cell_at({.y = 2}).text.codepoint == U' ';
+}
+
+class ObservedLabel final : public jb::tui::Label {
+public:
+    using Label::Label;
+
+    jb::core::Signal<> painted;
+
+protected:
+    void paint_event(jb::tui::PaintEvent& event) override
+    {
+        Label::paint_event(event);
+        emit(painted);
+    }
+};
 
 class ChildWidget final : public jb::tui::Widget {
 public:
@@ -93,9 +138,15 @@ int main()
     }
 
     jb::tui::Application app{0, nullptr};
-    int                  shows           = 0;
-    int                  paints          = 0;
-    bool                 child_destroyed = false;
+    if (!label_paints_expected_line()) {
+        return 12;
+    }
+
+    int  shows           = 0;
+    int  paints          = 0;
+    int  label_paints    = 0;
+    bool child_destroyed = false;
+    bool label_destroyed = false;
     {
         jb::tui::Widget root;
         root.set_geometry({.x = 4, .y = 1, .width = 30, .height = 10});
@@ -106,7 +157,13 @@ int main()
         child->destroyed.connect(&app, [&child_destroyed]() -> void { child_destroyed = true; });
         child->set_geometry(rect);
 
-        if (!child->show() || !root.show() || app.main_widget() != &root) {
+        auto const label_rect = jb::tui::Rect{.x = 5, .y = 1, .width = 12, .height = 1};
+        auto*      label      = new ObservedLabel{"ready", &root};
+        label->painted.connect(&app, [&label_paints] { ++label_paints; });
+        label->destroyed.connect(&app, [&label_destroyed] { label_destroyed = true; });
+        label->set_geometry(label_rect);
+
+        if (!child->show() || !label->show() || !root.show() || app.main_widget() != &root) {
             return 2;
         }
 
@@ -116,7 +173,8 @@ int main()
         }
 
         // Consume the frame requested by show() before testing an explicit repaint.
-        if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed || paints != 1) {
+        if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed || paints != 1 ||
+            label_paints != 1) {
             return 6;
         }
 
@@ -127,8 +185,20 @@ int main()
         if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed || paints != 2) {
             return 8;
         }
+
+        // With the child's update drained, only the text changes can schedule this frame.
+        auto const before = label_paints;
+        label->set_text("starting");
+        label->set_text("running");
+        if (label_paints != before || label->geometry() != label_rect || label->text() != "running") {
+            return 13;
+        }
+        if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed ||
+            label_paints != before + 1) {
+            return 14;
+        }
     }
 
-    // The root owns the child. The application only borrows the root.
-    return child_destroyed && app.main_widget() == nullptr ? 0 : 4;
+    // The root owns both children. The application only borrows the root.
+    return child_destroyed && label_destroyed && app.main_widget() == nullptr ? 0 : 4;
 }

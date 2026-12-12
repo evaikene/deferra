@@ -363,7 +363,8 @@ cmake --install .bld-tui --component Development --prefix "$PWD/.bld-tui/sdk"
 ```
 
 A separate consumer can find the staged SDK through `CMAKE_PREFIX_PATH` and
-link `JobU::tui`.
+link `JobU::tui`. Save this as `tui-example/CMakeLists.txt` and either example
+below as `tui-example/main.cpp`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -372,6 +373,98 @@ find_package(JobU CONFIG REQUIRED COMPONENTS Tui)
 add_executable(tui_example main.cpp)
 target_link_libraries(tui_example PRIVATE JobU::tui)
 ```
+
+Build and run from the same directory where you staged the SDK. Both examples
+render frames in memory and exit silently on success. They leave the terminal
+untouched.
+
+```sh
+cmake -S tui-example -B tui-example/build -DCMAKE_PREFIX_PATH="$PWD/.bld-tui/sdk"
+cmake --build tui-example/build
+./tui-example/build/tui_example
+```
+
+#### Updating a label
+
+The root owns the label. Give it a rectangle in the root's coordinates and
+show both widgets. Process the initial frame before changing the text so that
+the application paints both states.
+
+```cpp
+#include <jb/core/event_loop_types.hpp>
+#include <jb/tui/application.hpp>
+#include <jb/tui/label.hpp>
+#include <jb/tui/widget.hpp>
+
+int main()
+{
+    jb::tui::Application app{0, nullptr};
+    jb::tui::Widget      root;
+    root.resize({.width = 30, .height = 3});
+
+    auto* label = new jb::tui::Label{"JobU: ready", &root};
+    label->set_geometry({.x = 1, .y = 1, .width = 20, .height = 1});
+    if (!label->show() || !root.show()) {
+        return 1;
+    }
+
+    if (app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed) {
+        return 2;
+    }
+
+    label->set_text("JobU: running");
+    return app.process_events(jb::core::EventFlag::Tasks) == jb::core::ProcessEventsResult::Failed ? 3 : 0;
+}
+```
+
+`Label` copies the original UTF-8 bytes. The view from `text()` remains valid
+until the text changes or the label is destroyed. The label displays one line,
+initially aligned with `AlignLeft | AlignVCenter` and shortened with
+`TextElideMode::ElideRight`. Changes to text, effective alignment or elision
+mode request a deferred repaint. Multiple changes can share a frame.
+
+Both virtual size hints suggest one row for a label. `size_hint()` gives the
+full display width of the first line. `minimum_size_hint()` suggests one column
+for any nonempty input, even if it displays nothing, and zero for empty input.
+Geometry is manual. Changing a hint leaves the assigned rectangle intact.
+
+The planned Phase 4 layout API will use `Layout` and `BoxLayout` to negotiate
+geometry. When a label's hints change, `update_geometry()` should coalesce
+layout requests while preserving the repaint requested by `set_text()`.
+
+#### Measuring and painting text
+
+The text APIs in `<jb/tui/text.hpp>` and `Painter::draw_text()` share a UTF-8
+scanner. It strips terminal sequences (including color commands) and other
+forbidden controls and replaces malformed bytes and unsupported glyphs with
+U+FFFD.
+
+- `TextSanitizer::sanitize_for_display()` returns an owned string. It keeps
+  tabs and line feeds and converts CRLF and lone CR to LF. Always pass the
+  result through the painter for display.
+- `TextMetrics::width()` measures the first line in terminal columns, stopping
+  at CR or LF outside a skipped sequence. Tabs advance to the next multiple
+  of eight. For example, `TextMetrics::width("\tb", 5)` returns four columns,
+  three for the tab and one for the letter.
+- `TextMetrics::elided_text()` keeps whole display units, including expanded
+  tabs. Left, middle and right elision mark omitted text with `…` by default.
+  Custom markers follow the same first-line and sanitization rules as the
+  text. `ElideNone` keeps the longest fitting prefix without a marker.
+- Point drawing uses the local x coordinate for tab stops and clips each
+  tab as a unit. Rectangle drawing expands tabs from the rectangle's local
+  x coordinate before elision and alignment. The resulting spaces can clip
+  individually. Negative origins use zero for tab calculations only.
+  Clipping preserves placement within the original rectangle. Both overloads
+  use the painter's current style and leave unused space unfilled.
+
+A printable base and immediately following U+0300–U+036F combining marks
+stay together. A two-column glyph such as `界` needs both cells to be visible.
+The scanner does not implement full grapheme segmentation or emoji shaping.
+Outside the fixed widths, glyph support and width depend on the platform's
+`wcwidth()` and the active `LC_CTYPE`. Select a UTF-8 locale for broader
+character support.
+
+#### Painting a custom widget
 
 ```cpp
 #include <jb/core/event_loop_types.hpp>
@@ -448,8 +541,7 @@ int main()
   tree schedules a frame on the application thread. Multiple requests coalesce.
   A request during painting schedules a later pass. A headless test can drive
   each pass with `process_events(jb::core::EventFlag::Tasks)`, as above.
-  In a running application, `app.exec()` drives the Core event loop. Phase 2
-  presents frames in memory.
+  In a running application, `app.exec()` drives the Core event loop.
 
 ## Operational paths
 

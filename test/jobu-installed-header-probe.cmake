@@ -15,6 +15,25 @@ foreach(header IN LISTS probe_headers)
     list(APPEND JOBU_HEADER_PROBE_SOURCES "${source}")
 endforeach()
 
+# Exercise the installed extension hook separately from ordinary public headers.
+if(TARGET tui)
+    set(widget_source "${JOBU_HEADER_PROBE_DIRECTORY}/widget_subclass.cpp")
+    file(WRITE "${widget_source}" [=[
+#include <jb/tui/widget.hpp>
+#include <jb/tui/widget_priv.hpp>
+
+struct CustomWidgetPrivate : jb::tui::priv::WidgetPrivate {};
+
+class CustomWidget final : public jb::tui::Widget {
+public:
+    CustomWidget()
+        : Widget(*new CustomWidgetPrivate)
+    {}
+};
+]=])
+    list(APPEND JOBU_HEADER_PROBE_SOURCES "${widget_source}")
+endif()
+
 # This support header is intentionally non-standalone. Instantiate its owning
 # Object/Signal API to check the inline implementation in a valid context.
 set(signal_source "${JOBU_HEADER_PROBE_DIRECTORY}/object_signal.cpp")
