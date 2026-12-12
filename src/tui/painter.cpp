@@ -1,6 +1,7 @@
 #include "painter.hpp"
 
 #include "geometry_priv.hpp"
+#include "text_priv.hpp"
 #include "text_scanner_priv.hpp"
 #include "unicode_priv.hpp"
 
@@ -8,6 +9,7 @@
 #include <jb/tui/cell.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/screen_buffer.hpp>
+#include <jb/tui/text.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -170,16 +172,52 @@ void Painter::draw_cell(Point pos, Cell const& cell)
 
 void Painter::draw_text(Point pos, std::string_view text)
 {
-    auto const row   = visible_row(_buffer, _state.screen_clip, std::int64_t{pos.y} + _state.translation.y);
+    draw_text_line(pos.x, pos.y, text, std::max(0, pos.x));
+}
+
+void Painter::draw_text(Rect rect, std::string_view text, Alignment alignment, TextElideMode elide)
+{
+    if (rect.empty() || visible_rect(rect).empty()) {
+        return;
+    }
+
+    // Expand tabs at the original local origin so alignment cannot change their width.
+    auto const placement = detail::normalize_alignment(alignment);
+    auto const line      = TextMetrics::elided_text(text, std::max(0, rect.x), rect.width, elide);
+    auto const spare     = rect.width - TextMetrics::width(line);
+
+    // An aligned local position can exceed INT_MAX and still translate onto the screen.
+    std::int64_t x = rect.x;
+    if (placement.test(AlignRight)) {
+        x += spare;
+    }
+    else if (placement.test(AlignHCenter)) {
+        x += spare / 2;
+    }
+
+    std::int64_t y = rect.y;
+    if (placement.test(AlignBottom)) {
+        y += rect.height - 1;
+    }
+    else if (placement.test(AlignVCenter)) {
+        y += (rect.height - 1) / 2;
+    }
+
+    draw_text_line(x, y, line, 0);
+}
+
+void Painter::draw_text_line(std::int64_t local_x, std::int64_t local_y, std::string_view text, int tab_origin)
+{
+    auto const row   = visible_row(_buffer, _state.screen_clip, local_y + _state.translation.y);
     auto const right = row.right();
-    auto       x     = std::int64_t{pos.x} + _state.translation.x;
+    auto       x     = local_x + _state.translation.x;
     if (row.empty() || x >= right) {
         return;
     }
 
     detail::TextScanner scanner{
         text,
-        {.mode = detail::TextScanMode::SingleLine, .start_column = std::max(0, pos.x)}
+        {.mode = detail::TextScanMode::SingleLine, .start_column = tab_origin}
     };
     std::vector<PendingCluster> pending;
 

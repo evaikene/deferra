@@ -2,6 +2,7 @@
 
 #include <jb/tui/cell.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/text.hpp>
 
 #include <cstdint>
 #include <string_view>
@@ -79,6 +80,21 @@ public:
     /// without shifting subsequent text. The painter state is unchanged.
     void draw_text(Point pos, std::string_view text);
 
+    /// Draws the sanitized first line in the current style, aligned within the original
+    /// local rectangle. Tabs expand from max(0, rect.x) before elision and alignment.
+    /// Each tab must fit as a whole, then its spaces clip individually.
+    /// ElideNone keeps the longest fitting prefix. Centering rounds offsets down.
+    ///
+    /// Clipping never changes placement or the width budget. Empty or fully clipped
+    /// rectangles skip validation. Visible calls use the error and fallback rules of
+    /// Alignment and TextMetrics::elided_text(). Leaves painter state and unused cells
+    /// intact except for wide-cell repairs as in draw_cell(). Does not wrap or pad.
+    /// Use explicit Point or Rect arguments for ambiguous two-argument calls.
+    void draw_text(Rect             rect,
+                   std::string_view text,
+                   Alignment        alignment = AlignLeft | AlignTop,
+                   TextElideMode    elide     = TextElideMode::ElideNone);
+
     /// Fills the visible rectangle with the current style. A glyph that is not printable
     /// in one column logs fatal and falls back to a space if execution continues.
     void fill_rect(Rect const& rect, char32_t ch = U' ');
@@ -108,7 +124,8 @@ private:
     };
 
     [[nodiscard]] auto visible_rect(Rect const& local_rect) const -> Rect;
-    void               fill_glyph(Rect const& rect, char32_t ch, char32_t fallback);
+    void draw_text_line(std::int64_t local_x, std::int64_t local_y, std::string_view text, int tab_origin);
+    void fill_glyph(Rect const& rect, char32_t ch, char32_t fallback);
 
     ScreenBuffer&      _buffer;
     State              _state;

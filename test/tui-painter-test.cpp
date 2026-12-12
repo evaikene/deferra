@@ -17,6 +17,13 @@
 #include <utility>
 
 using jb::test::OperationalLogGuard;
+using jb::tui::AlignBottom;
+using jb::tui::AlignHCenter;
+using jb::tui::AlignLeft;
+using jb::tui::Alignment;
+using jb::tui::AlignRight;
+using jb::tui::AlignTop;
+using jb::tui::AlignVCenter;
 using jb::tui::BoxChars;
 using jb::tui::BoxStyle;
 using jb::tui::Cell;
@@ -28,6 +35,8 @@ using jb::tui::PainterStateGuard;
 using jb::tui::Point;
 using jb::tui::Rect;
 using jb::tui::ScreenBuffer;
+using jb::tui::TextElideMode;
+using enum jb::tui::TextElideMode;
 
 namespace {
 
@@ -290,11 +299,11 @@ TEST_CASE("Painter draws only the sanitized first line in the current style", "[
     painter.set_style(ink);
     OperationalLogGuard logs;
 
-    painter.draw_text({.x = 1}, "\x1b[31mä\x1b[0m\b\u202e\xffZ\x1b]title\nhidden\a!\r\nmore");
-    painter.draw_text({.y = 1}, "\u0301e\x1b[0m\u0301\nmore");
-    painter.draw_text({.y = 2}, "\x1bPpayload\x1b\\A\rmore");
-    painter.draw_text({}, "\x1b]unterminated");
-    painter.draw_text({}, {});
+    painter.draw_text(Point{.x = 1}, "\x1b[31mä\x1b[0m\b\u202e\xffZ\x1b]title\nhidden\a!\r\nmore");
+    painter.draw_text(Point{.y = 1}, "\u0301e\x1b[0m\u0301\nmore");
+    painter.draw_text(Point{.y = 2}, "\x1bPpayload\x1b\\A\rmore");
+    painter.draw_text(Point{}, "\x1b]unterminated");
+    painter.draw_text(Point{}, {});
 
     check_row(buffer, 0, U".ä�Z!...");
     check_row(buffer, 1, U"�e�.....");
@@ -311,7 +320,7 @@ TEST_CASE("Painter stores combining clusters and preserves both columns of wide 
     buffer.clear({.width = 5, .height = 1}, marker);
     Painter painter{buffer};
     painter.set_style(ink);
-    painter.draw_text({}, "e\u0301\u036f界海\u0301");
+    painter.draw_text(Point{}, "e\u0301\u036f界海\u0301");
 
     auto const& narrow = buffer.cell_at({});
     REQUIRE(narrow.text.kind == CellText::Kind::ClusterRef);
@@ -338,7 +347,7 @@ TEST_CASE("Painter stores combining clusters and preserves both columns of wide 
 
     // Overwriting the continuation still repairs its partner outside the clip.
     painter.intersect_clip_rect({.x = 4, .width = 1, .height = 1});
-    painter.draw_text({.x = 4}, "X");
+    painter.draw_text(Point{.x = 4}, "X");
     CHECK(cluster.width == 1);
     CHECK(cluster.text.codepoint == U' ');
     CHECK(cluster.style == CellStyle{});
@@ -353,7 +362,7 @@ TEST_CASE("Painter can finish scanning a partial cluster borrowed from its targe
     Painter    painter{buffer};
 
     // The second mark is truncated. Storing the first cluster can relocate the input.
-    painter.draw_text({}, buffer.cluster(id).substr(0, 4));
+    painter.draw_text(Point{}, buffer.cluster(id).substr(0, 4));
 
     auto const& first = buffer.cell_at({});
     REQUIRE(first.text.kind == CellText::Kind::ClusterRef);
@@ -372,7 +381,7 @@ TEST_CASE("Painter expands whole tabs from the local origin independently of tra
     OperationalLogGuard logs;
 
     painter.set_translation({.x = -3});
-    painter.draw_text({.x = 5}, "\tB");
+    painter.draw_text(Point{.x = 5}, "\tB");
     check_row(buffer, 0, U"..   B....");
     for (int x = 2; x < 2 + jb::tui::TextMetrics::width("\tB", 5); ++x) {
         CHECK(buffer.cell_at({.x = x}).style == ink);
@@ -380,11 +389,11 @@ TEST_CASE("Painter expands whole tabs from the local origin independently of tra
 
     // At a negative origin the tab spans eight cells, but its left edge is hidden.
     painter.set_translation({});
-    painter.draw_text({.x = -2, .y = 1}, "\tX");
+    painter.draw_text(Point{.x = -2, .y = 1}, "\tX");
     check_row(buffer, 1, U"......X...");
 
     painter.intersect_clip_rect({.width = 7, .height = 3});
-    painter.draw_text({.x = 4, .y = 2}, "A\tB");
+    painter.draw_text(Point{.x = 4, .y = 2}, "A\tB");
     check_row(buffer, 2, U"....A.....");
     CHECK(buffer.store_cluster("a") == 1);
     CHECK(logs.capture->records().empty());
@@ -403,8 +412,8 @@ TEST_CASE("Painter clips whole text units under nested clips without consuming h
     painter.intersect_clip_rect({.x = 1, .width = 7, .height = 1});
 
     // Only screen columns [2, 7) are visible. Both wide clusters straddle an edge.
-    painter.draw_text({}, "界\u0301ABC海\u0301Z");
-    painter.draw_text({.x = 1, .y = 1}, "e\u0301");
+    painter.draw_text(Point{}, "界\u0301ABC海\u0301Z");
+    painter.draw_text(Point{.x = 1, .y = 1}, "e\u0301");
     check_row(buffer, 0, U".........");
     check_row(buffer, 1, U"...ABC...");
     check_row(buffer, 2, U".........");
@@ -428,11 +437,11 @@ TEST_CASE("Painter checks current buffer bounds before storing text clusters", "
     buffer.clear({.width = 3, .height = 1}, marker);
     OperationalLogGuard logs;
 
-    painter.draw_text({.y = 1}, "e\u0301");
-    painter.draw_text({.x = 1}, "A界\u0301");
-    painter.draw_text({.x = 3}, "e\u0301");
+    painter.draw_text(Point{.y = 1}, "e\u0301");
+    painter.draw_text(Point{.x = 1}, "A界\u0301");
+    painter.draw_text(Point{.x = 3}, "e\u0301");
     painter.intersect_clip_rect({});
-    painter.draw_text({}, "e\u0301");
+    painter.draw_text(Point{}, "e\u0301");
     check_row(buffer, 0, U".A.");
     CHECK(buffer.store_cluster("a") == 1);
     CHECK(logs.capture->records().empty());
@@ -448,16 +457,230 @@ TEST_CASE("Painter advances beyond saturated scanner columns without narrowing l
     OperationalLogGuard logs;
 
     painter.set_translation({.x = -high, .y = -high});
-    painter.draw_text({.x = high, .y = high}, "AB\tC");
-    painter.draw_text({.x = low, .y = high}, "X");
-    painter.draw_text({.x = high, .y = low}, "Y");
+    painter.draw_text(Point{.x = high, .y = high}, "AB\tC");
+    painter.draw_text(Point{.x = low, .y = high}, "X");
+    painter.draw_text(Point{.x = high, .y = low}, "Y");
     check_row(buffer, 0, U"AB       C.");
 
     painter.set_translation({.x = high, .y = high});
-    painter.draw_text({.x = low, .y = 1 - high}, "XYZ");
-    painter.draw_text({.x = high, .y = 1 - high}, "X");
-    painter.draw_text({.x = low, .y = high}, "XY");
+    painter.draw_text(Point{.x = low, .y = 1 - high}, "XYZ");
+    painter.draw_text(Point{.x = high, .y = 1 - high}, "X");
+    painter.draw_text(Point{.x = low, .y = high}, "XY");
     check_row(buffer, 1, U"YZ.........");
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter aligns one line on both axes and rounds odd spare space down", "[tui][painter]")
+{
+    constexpr Rect rect{.x = 1, .y = 1, .width = 7, .height = 4};
+
+    constexpr std::pair<Alignment, std::u32string_view> horizontal[] = {
+        {AlignLeft,    U".AB......"},
+        {AlignHCenter, U"...AB...."},
+        {AlignRight,   U"......AB."}
+    };
+    constexpr std::pair<Alignment, int> vertical[] = {
+        {AlignTop,     1},
+        {AlignVCenter, 2},
+        {AlignBottom,  4}
+    };
+
+    ScreenBuffer buffer;
+    for (auto [horizontal_flag, row] : horizontal) {
+        for (auto [vertical_flag, expected_y] : vertical) {
+            CAPTURE(horizontal_flag.bits(), vertical_flag.bits());
+            buffer.clear({.width = 9, .height = 6}, marker);
+            Painter painter{buffer};
+            painter.draw_text(rect, "\x1b[31mAB\x1b[0m\nmore", horizontal_flag | vertical_flag);
+
+            for (int y = 0; y < buffer.size().height; ++y) {
+                check_row(buffer, y, y == expected_y ? row : U".........");
+            }
+        }
+    }
+}
+
+TEST_CASE("Painter defaults to the top left and elides within the full rectangle width", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 7, .height = 5}, marker);
+    Painter        painter{buffer};
+    constexpr Rect rect{.x = 1, .width = 5, .height = 5};
+
+    painter.draw_text(rect, "abcdefg");
+    painter.draw_text(rect, "XY", AlignBottom);
+    painter.draw_text(Rect{.x = 1, .y = 1, .width = 5, .height = 1}, "abcdefg", {}, ElideLeft);
+    painter.draw_text(Rect{.x = 1, .y = 2, .width = 5, .height = 1}, "abcdefg", {}, ElideMiddle);
+    painter.draw_text(Rect{.x = 1, .y = 3, .width = 5, .height = 1}, "abcdefg", {}, ElideRight);
+
+    check_row(buffer, 0, U".abcde.");
+    check_row(buffer, 1, U".…defg.");
+    check_row(buffer, 2, U".ab…fg.");
+    check_row(buffer, 3, U".abcd….");
+    check_row(buffer, 4, U".XY....");
+}
+
+TEST_CASE("Painter diagnoses invalid rectangle options and preserves valid axes", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 3, .height = 2}, marker);
+    Painter             painter{buffer};
+    OperationalLogGuard logs;
+
+    SECTION("horizontal conflict")
+    {
+        painter.draw_text(buffer.rect(), "X", AlignRight | AlignHCenter | AlignBottom);
+        check_row(buffer, 1, U"X..");
+    }
+    SECTION("vertical conflict")
+    {
+        painter.draw_text(buffer.rect(), "X", AlignRight | AlignTop | AlignBottom);
+        check_row(buffer, 0, U"..X");
+    }
+    SECTION("unknown bits")
+    {
+        painter.draw_text(buffer.rect(), "X", Alignment{0x8000U} | AlignRight | AlignBottom);
+        check_row(buffer, 1, U"..X");
+    }
+    SECTION("unknown mode")
+    {
+        painter.draw_text(buffer.rect(), "abcd", {}, static_cast<TextElideMode>(99));
+        check_row(buffer, 0, U"ab…");
+    }
+    check_fatal(logs);
+}
+
+TEST_CASE("Painter skips rectangle validation outside the current clip or resized buffer", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 6, .height = 2}, marker);
+    Painter painter{buffer};
+    painter.intersect_clip_rect({.x = 1, .width = 5, .height = 2});
+    buffer.clear({.width = 3, .height = 1}, marker);
+    OperationalLogGuard logs;
+
+    auto const draw_invalid = [&](Rect rect) {
+        painter.draw_text(rect, "e\u0301", AlignLeft | AlignRight, static_cast<TextElideMode>(99));
+    };
+    draw_invalid({.x = 1, .width = 0, .height = 1});
+    draw_invalid({.x = 1, .width = 1, .height = -1});
+    draw_invalid({.width = 1, .height = 1});
+    draw_invalid({.x = 3, .width = 1, .height = 1});
+    draw_invalid({.x = 1, .y = 1, .width = 1, .height = 1});
+
+    check_row(buffer, 0, U"...");
+    CHECK(buffer.store_cluster("a") == 1);
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter expands tabs at the local rectangle origin before aligning", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 13, .height = 3}, marker);
+    Painter painter{buffer};
+    painter.translate({.x = 1});
+    OperationalLogGuard logs;
+
+    // At local column five the tab occupies three cells, even after moving the line.
+    painter.draw_text(Rect{.x = 5, .width = 6, .height = 1}, "\tB", AlignRight);
+    check_row(buffer, 0, U"........   B.");
+
+    // Negative origins use column zero for tabs but retain their signed position.
+    painter.draw_text(Rect{.x = -2, .y = 1, .width = 11, .height = 1}, "\tB", AlignRight);
+    check_row(buffer, 1, U".        B...");
+
+    painter.draw_text(Rect{.x = 5, .y = 2, .width = 2, .height = 1}, "\tB");
+    check_row(buffer, 2, U".............");
+
+    // A fitting tab has already become spaces by the time the screen clip applies.
+    painter.intersect_clip_rect({.x = 6, .width = 4, .height = 3});
+    painter.draw_text(Rect{.x = 5, .y = 2, .width = 4, .height = 1}, "\tB");
+    check_row(buffer, 2, U".......  B...");
+    CHECK(logs.capture->records().empty());
+}
+
+TEST_CASE("Painter keeps rectangle alignment and elision independent of nested clips", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 10, .height = 5}, marker);
+    Painter painter{buffer};
+    painter.save();
+    painter.translate({.x = 1, .y = 1});
+    painter.set_style(ink);
+    painter.intersect_clip_rect({.width = 7, .height = 4});
+    painter.intersect_clip_rect({.x = 2, .y = 1, .width = 7, .height = 2});
+
+    // Only columns [3, 8) and rows [2, 4) are visible on screen.
+    constexpr Rect rect{.width = 9, .height = 5};
+    painter.draw_text(rect, "abcdef", AlignRight | AlignVCenter);
+    painter.draw_text(rect, "e\u0301", AlignHCenter | AlignBottom);
+    painter.draw_text(Rect{.y = 1, .width = 9, .height = 1}, "0123456789", {}, ElideRight);
+
+    check_row(buffer, 1, U"..........");
+    check_row(buffer, 2, U"...23456..");
+    check_row(buffer, 3, U"....abcd..");
+    check_row(buffer, 4, U"..........");
+    CHECK(buffer.store_cluster("a") == 1);
+    CHECK(buffer.cell_at({.x = 4, .y = 3}).style == ink);
+    CHECK(painter.style() == ink);
+    CHECK(painter.translation() == Point{.x = 1, .y = 1});
+    CHECK(painter.clip_rect() == Rect{.x = 2, .y = 1, .width = 5, .height = 2});
+
+    painter.restore();
+    CHECK(painter.style() == CellStyle{});
+    CHECK(painter.translation() == Point{});
+    CHECK(painter.clip_rect() == buffer.rect());
+}
+
+TEST_CASE("Painter clips whole wide clusters at both edges of an offscreen rectangle", "[tui][painter]")
+{
+    ScreenBuffer buffer;
+    buffer.clear({.width = 5, .height = 1}, marker);
+    Painter painter{buffer};
+    painter.set_style(ink);
+    painter.draw_text(Rect{.x = -1, .y = -1, .width = 7, .height = 2}, "界\u0301e\u0301海\u0301界\u0301", AlignBottom);
+
+    CHECK(buffer.cell_at({}).text.codepoint == U'.');
+    CHECK(buffer.cell_at({.x = 4}).text.codepoint == U'.');
+
+    auto const& narrow       = buffer.cell_at({.x = 1});
+    auto const& leader       = buffer.cell_at({.x = 2});
+    auto const& continuation = buffer.cell_at({.x = 3});
+
+    REQUIRE(narrow.text.kind == CellText::Kind::ClusterRef);
+    REQUIRE(leader.text.kind == CellText::Kind::ClusterRef);
+    CHECK(narrow.width == 1);
+    CHECK(buffer.cluster(narrow.text.cluster_id) == "e\u0301");
+
+    CHECK(leader.width == 2);
+    CHECK(buffer.cluster(leader.text.cluster_id) == "海\u0301");
+    CHECK(continuation.text.kind == CellText::Kind::Empty);
+    CHECK(continuation.width == 0);
+    CHECK(leader.style == ink);
+    CHECK(continuation.style == ink);
+    CHECK(buffer.store_cluster("a") == 3);
+
+    painter.draw_text(Rect{.x = 3, .width = 1, .height = 1}, "X");
+    CHECK(leader.text.codepoint == U' ');
+    CHECK(leader.style == CellStyle{});
+    CHECK(continuation.text.codepoint == U'X');
+}
+
+TEST_CASE("Painter translates aligned positions beyond the local integer range", "[tui][painter]")
+{
+    constexpr auto high = std::numeric_limits<int>::max();
+    constexpr auto low  = std::numeric_limits<int>::min();
+    ScreenBuffer   buffer;
+    buffer.clear({.width = 3, .height = 2}, marker);
+    Painter             painter{buffer};
+    OperationalLogGuard logs;
+
+    painter.set_translation({.x = -high, .y = -high});
+    painter.draw_text(Rect{.x = high, .y = high, .width = 2, .height = 2}, "X", AlignRight | AlignBottom);
+    painter.set_translation({.x = high, .y = high});
+    painter.draw_text(Rect{.x = low, .y = low, .width = 4, .height = 3}, "ABC", AlignRight | AlignVCenter);
+    check_row(buffer, 0, U"ABC");
+    check_row(buffer, 1, U".X.");
     CHECK(logs.capture->records().empty());
 }
 
