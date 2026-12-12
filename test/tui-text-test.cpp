@@ -5,12 +5,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
 
 using namespace std::string_view_literals;
+using jb::tui::TextElideMode;
+using enum jb::tui::TextElideMode;
 using jb::tui::TextMetrics;
 using jb::tui::TextSanitizer;
 
@@ -120,4 +123,121 @@ TEST_CASE("TUI scalar widths fall back to one column after fatal logging", "[tui
         REQUIRE(records.size() == 1);
         CHECK(records.front().level == jb::core::LogLevel::Fatal);
     }
+}
+
+TEST_CASE("TUI elision returns the sanitized first line without a marker when it fits", "[tui][text]")
+{
+    for (auto mode : {ElideNone, ElideLeft, ElideMiddle, ElideRight}) {
+        CAPTURE(mode);
+        CHECK(TextMetrics::elided_text("", 1, mode).empty());
+        CHECK(TextMetrics::elided_text("\x1b[2J\nignored", 1, mode).empty());
+        CHECK(TextMetrics::elided_text("\t\x1b[31mA\xff\r\nignored", 5, 5, mode, "wide marker") == "   A�");
+        CHECK(TextMetrics::elided_text("a\x1b]title\nhidden\ab\0\b\u202ec\rignored"sv, 4, mode) == "abc");
+    }
+}
+
+TEST_CASE("TUI elision reserves marker columns only for overflowing lines that request one", "[tui][text]")
+{
+    CHECK(TextMetrics::elided_text("abcdefgh", 6) == "abcde…");
+    CHECK(TextMetrics::elided_text("abcdefgh", 6, ElideNone, "!!") == "abcdef");
+    CHECK(TextMetrics::elided_text("abcdefgh", 6, ElideLeft) == "…defgh");
+    CHECK(TextMetrics::elided_text("abcdefgh", 6, ElideMiddle) == "ab…fgh");
+    CHECK(TextMetrics::elided_text("abcdefgh", 6, ElideMiddle, "..") == "ab..gh");
+    CHECK(TextMetrics::elided_text("abc", 2, ElideMiddle) == "…c");
+    CHECK(TextMetrics::elided_text("ab", 1) == "…");
+    CHECK(TextMetrics::elided_text("a\x1b[0m\xffyz\nignored", 3) == "a�…");
+}
+
+TEST_CASE("TUI elision keeps wide glyphs and combining clusters intact", "[tui][text]")
+{
+    CHECK(TextMetrics::elided_text("界a", 1, ElideNone).empty());
+    CHECK(TextMetrics::elided_text("e\u0301界x", 3) == "e\u0301…");
+    CHECK(TextMetrics::elided_text("abc界\u0301", 3, ElideLeft) == "…界\u0301");
+    CHECK(TextMetrics::elided_text("abc界", 2, ElideLeft) == "…");
+
+    // Neither side can spend the other side's unused column.
+    CHECK(TextMetrics::elided_text("界abcd", 4, ElideMiddle) == "…cd");
+    CHECK(TextMetrics::elided_text("abcd界", 3, ElideMiddle) == "a…");
+    CHECK(TextMetrics::elided_text("a界bc", 4, ElideMiddle) == "a…bc");
+}
+
+TEST_CASE("TUI elision keeps tab expansions whole at their original columns", "[tui][text]")
+{
+    CHECK(TextMetrics::elided_text("a\tb", 7, ElideNone) == "a");
+    CHECK(TextMetrics::elided_text("a\tb", 8, ElideNone) == "a       ");
+    CHECK(TextMetrics::elided_text("\tabc", 5, 4) == "   …");
+    CHECK(TextMetrics::elided_text("\tabc", 5, 3) == "…");
+
+    // The tab after six letters spans two columns even after removing those letters.
+    CHECK(TextMetrics::elided_text("abcdef\tz", 4, ElideLeft) == "…  z");
+    CHECK(TextMetrics::elided_text("abcdef\tz", 3, ElideLeft) == "…z");
+    CHECK(TextMetrics::elided_text("abcdef\tz", 6, ElideMiddle) == "ab…  z");
+
+    // The marker starts at column five independently of the retained prefix.
+    CHECK(TextMetrics::elided_text("abcdefg", 5, 6, ElideRight, "\t!") == "ab   !");
+    CHECK(TextMetrics::elided_text("abcdefg", 5, 2, ElideLeft, "\t!").empty());
+}
+
+TEST_CASE("TUI elision sanitizes and shortens untrusted markers at whole units", "[tui][text]")
+{
+    for (auto mode : {ElideLeft, ElideMiddle, ElideRight}) {
+        CAPTURE(mode);
+        CHECK(TextMetrics::elided_text("abcd", 1, mode, "") == "…");
+        CHECK(TextMetrics::elided_text("abcd", 1, mode, "\x1b]hidden\a\u202e\n!") == "…");
+        CHECK(TextMetrics::elided_text("abcd", 2, mode, "\x1b[31m!\xff\b\rignored") == "!�");
+        CHECK(TextMetrics::elided_text("abcd", 2, mode, "e\u0301界") == "e\u0301");
+        CHECK(TextMetrics::elided_text("abcd", 1, mode, "界.").empty());
+        CHECK(TextMetrics::elided_text("abcd", 2, mode, "!\t") == "!");
+    }
+}
+
+TEST_CASE("TUI elision handles extreme columns and validates options only for positive budgets", "[tui][text]")
+{
+    constexpr auto maximum = std::numeric_limits<int>::max();
+    constexpr auto invalid = static_cast<TextElideMode>(255);
+    CHECK(TextMetrics::elided_text("a\tz", maximum, maximum) == "a        z");
+    CHECK(TextMetrics::elided_text("a\tz", maximum, 9) == "a…");
+    CHECK(TextMetrics::elided_text("abcd", maximum, 3, ElideRight, "\t") == "ab ");
+
+    jb::test::OperationalLogGuard logs;
+    CHECK(TextMetrics::elided_text("abc", -1, 0, invalid).empty());
+    CHECK(TextMetrics::elided_text("abc", -1, std::numeric_limits<int>::min(), invalid).empty());
+    CHECK(logs.capture->records().empty());
+
+    SECTION("negative origin falls back once for both content and marker")
+    {
+        CHECK(TextMetrics::elided_text("\tabc", -1, 9, ElideRight, "\t") == "        ");
+    }
+    SECTION("unknown mode falls back to right elision")
+    {
+        CHECK(TextMetrics::elided_text("abcdef", 3, invalid) == "ab…");
+    }
+    SECTION("unknown mode is diagnosed even when the line fits")
+    {
+        CHECK(TextMetrics::elided_text("abc", 3, invalid) == "abc");
+    }
+
+    auto const records = logs.capture->records();
+    REQUIRE(records.size() == 1);
+    CHECK(records.front().level == jb::core::LogLevel::Fatal);
+}
+
+TEST_CASE("TUI elision always returns safe single-line text within the column budget", "[tui][text]")
+{
+    jb::test::OperationalLogGuard logs;
+    constexpr auto                text = "a\x1b[2J界\tb\0\u0085e\u0301\xff\t\x1b]hidden\a\u202eZ\nignored"sv;
+    for (auto mode : {ElideNone, ElideLeft, ElideMiddle, ElideRight}) {
+        for (auto origin : {0, 5, 8, std::numeric_limits<int>::max()}) {
+            for (auto marker : {"…"sv, "\t!"sv, "\x9bK界\xff"sv, "\x1bPunterminated"sv}) {
+                for (int budget = -1; budget <= 18; ++budget) {
+                    CAPTURE(mode, origin, marker, budget);
+                    auto const result = TextMetrics::elided_text(text, origin, budget, mode, marker);
+                    CHECK(TextMetrics::width(result, origin) <= std::max(budget, 0));
+                    CHECK(TextSanitizer::sanitize_for_display(result) == result);
+                    CHECK(result.find_first_of("\t\r\n") == std::string::npos);
+                }
+            }
+        }
+    }
+    CHECK(logs.capture->records().empty());
 }
