@@ -10,12 +10,15 @@
 namespace jb::tui {
 
 class HideEvent;
+class Layout;
 class MoveEvent;
 class PaintEvent;
 class ResizeEvent;
 class ShowEvent;
 
 namespace priv {
+struct LayoutNode;
+struct LayoutPassContext;
 struct PaintRecipient;
 struct WidgetPrivate;
 } // namespace priv
@@ -23,8 +26,14 @@ struct WidgetPrivate;
 /// A TUI object whose widget parent also owns it in the core object tree.
 /// Parent-owned widgets must be heap-allocated. Use Widget::set_parent() for
 /// reparenting so the core and typed parent links stay in sync.
-/// Access the registered main-widget tree on the application thread, including
-/// calls to update() and destruction of widgets in that tree.
+/// Construct, use and destroy every widget on the thread of a live TUI
+/// Application, including hidden and unregistered widgets. A child inherits
+/// its parent's event loop. A root requires the application loop to be current
+/// at construction. Keep that affinity for life. The process terminates if
+/// construction would bind a different loop or if construction or destruction
+/// occurs outside the application's lifetime or on another thread.
+/// The application must outlive the entire tree. No event pump is required
+/// for measurement or synchronous resize.
 class Widget : public jb::core::Object {
 public:
 
@@ -44,7 +53,8 @@ public:
     /// Rejections log a fatal error and return false if execution continues,
     /// preserving parentage and visibility.
     /// Clear main-widget registration before attaching the main widget to a parent.
-    /// A successful reparent sends notifications for changes in effective visibility.
+    /// A successful transfer removes previous layout membership before visibility
+    /// notifications. The new parent never inserts a widget into its layout implicitly.
     auto set_parent(Widget* parent) -> bool;
 
     /// Returns whether @p widget is a strict descendant of this widget.
@@ -63,17 +73,39 @@ public:
     [[nodiscard]] auto width() const -> int;
     [[nodiscard]] auto height() const -> int;
 
+    /// Returns the installed layout, or nullptr. Merely owning a layout does not activate it.
+    [[nodiscard]] auto layout() const -> Layout*;
+
+    /// Installs a heap layout owned by this widget or currently parentless.
+    /// Surviving staged widgets must be direct children without another manager.
+    /// Installation requests deferred layout. Reinstalling the active layout succeeds.
+    /// Null, occupied, foreign and incompatible candidates diagnose and return false
+    /// with ownership unchanged. Use take_layout() before replacing a layout.
+    [[nodiscard]] auto set_layout(Layout* candidate) -> bool;
+
+    /// Transfers the active layout to the caller, or returns nullptr if absent.
+    /// Items remain borrowed and retain their parent, visibility and geometry.
+    /// Keep a detached executing layout alive until its callback returns.
+    [[nodiscard]] auto take_layout() -> Layout*;
+
+    /// Invalidates intrinsic hints immediately and coalesces negotiation before paint.
+    /// Hidden or unregistered trees retain work until shown and registered.
+    void update_geometry();
+
     /// Returns the preferred outer size. Overrides must include the widget's margins once.
-    /// The base hint is the margins alone, saturated at INT_MAX on each axis.
+    /// The base adds margins to the active layout hint (zero if absent), saturating at INT_MAX.
+    /// Overrides must be observational and independent of assigned dimensions.
+    /// @throws Any exception from layout measurement.
     [[nodiscard]] virtual auto size_hint() const -> Size;
 
     /// Suggests a minimum outer size with the same margin rules as size_hint().
     /// Neither hint constrains manual resizing.
+    /// @throws Any exception from layout measurement.
     [[nodiscard]] virtual auto minimum_size_hint() const -> Size;
 
     /// Sets both sizing preferences without constraining manual geometry.
     /// Each invalid policy logs a fatal error and falls back to Preferred if execution
-    /// continues. A change to the effective pair requests a repaint.
+    /// continues. A change to the effective pair requests layout and repaint.
     void set_size_policy(SizePolicy horizontal, SizePolicy vertical);
 
     /// Returns the horizontal sizing preference, initially Preferred for a base Widget.
@@ -89,7 +121,7 @@ public:
     [[nodiscard]] auto contents_margins() const -> Margins;
 
     /// Negative margins log one fatal error per call and clamp to zero if execution continues.
-    /// Effective changes request a repaint and leave manual child coordinates and clipping intact.
+    /// Effective changes request layout and repaint and leave manual child coordinates and clipping intact.
     void set_contents_margins(Margins margins);
 
     /// Sets the four margins in cells with the same rules as set_contents_margins(Margins).
@@ -107,15 +139,24 @@ public:
     /// notifications in that order for the components that changed. An unchanged
     /// rectangle emits nothing. Negative dimensions log a fatal error and clamp to zero.
     ///
+    /// After resize notifications, the current layout arranges locally shown children
+    /// and resized descendants synchronously, before damage is queued. A move alone
+    /// skips arrangement. A parent layout may later reassign manual geometry.
     /// Direct callbacks can initiate another update. Each notification carries the
     /// geometry change that produced it. Keep the widget alive through synchronous
-    /// delivery. Use delete_later() to request destruction from a callback.
+    /// delivery, along with its owners and application. A nested pump can run
+    /// deferred deletion before callbacks return. Conflicting active arrangements
+    /// stop and retain work for a later pass.
+    /// @throws Any exception from notifications or layout callbacks.
     auto set_geometry(Rect geometry) -> void;
 
     /// Changes the position while preserving the dimensions.
+    /// @throws Any exception from synchronous notifications.
     auto move(Point pos) -> void;
 
-    /// Changes the dimensions while preserving the position.
+    /// Changes the dimensions while preserving the position. As in set_geometry(),
+    /// notifications precede synchronous arrangement and painting stays deferred.
+    /// @throws Any exception from notifications or layout callbacks.
     auto resize(Size size) -> void;
 
     /// Returns the widget's own visibility flag, initially false.
@@ -137,8 +178,8 @@ public:
 
     /// Sets local visibility and returns true on success. Showing a root requires
     /// the active TUI application and registers it as the main widget, even when
-    /// the root is already locally visible. A missing application or a different
-    /// registered main widget logs a fatal error and returns false before mutation.
+    /// the root is already locally visible. A different registered main widget
+    /// logs a fatal error and returns false before mutation.
     ///
     /// The local signal is emitted before effective visibility notifications. For
     /// each transition, Show visits pending ancestors before descendants and Hide
@@ -155,7 +196,7 @@ public:
 
     /// Requests a repaint of the visible part of a widget-local rectangle.
     /// Only damage inside the registered main tree, its ancestor clips and the viewport
-    /// schedules a frame. Calling update without a TUI application has no effect.
+    /// schedules a frame.
     void update(Rect local_rect);
 
     /// Dispatches recognized notifications and returns whether the event was handled.
@@ -172,6 +213,7 @@ protected:
 
     /// Transfers ownership of a single heap-allocated private block to Object.
     /// Derive the block from priv::WidgetPrivate in <jb/tui/widget_priv.hpp>.
+    /// The same Application lifetime and thread requirements apply to subclasses.
     /// Bind any owner back-reference only after this constructor returns.
     explicit Widget(priv::WidgetPrivate& data, Widget* parent = nullptr);
 
@@ -187,8 +229,18 @@ protected:
 
 private:
 
+    friend class Layout;
+    friend class Application;
+    friend struct priv::LayoutNode;
     friend struct priv::PaintRecipient;
     class VisibilityNotifications;
+
+    void set_geometry_impl(Rect geometry, priv::LayoutPassContext* assignment);
+    void invalidate_requirements();
+    void invalidate_subtree() const;
+    auto retain_layout() -> Widget*;
+    void request_layout();
+    void remove_membership();
 
     [[nodiscard]] auto displayed_region(Rect local_rect) const -> Rect;
     void               invalidate_change(Rect previous, bool full_if_main = false);

@@ -2,7 +2,6 @@
 
 #include "support/operational_log_capture.hpp"
 
-#include <jb/core/application.hpp>
 #include <jb/core/event.hpp>
 #include <jb/core/logging.hpp>
 #include <jb/core/object.hpp>
@@ -20,7 +19,6 @@
 #include <memory>
 #include <vector>
 
-using jb::core::Application;
 using jb::core::Event;
 using jb::core::LogLevel;
 using jb::core::Object;
@@ -113,6 +111,8 @@ void observe_effective_visibility(RecordingWidget& widget, std::vector<Visibilit
 
 TEST_CASE("Widget parentage uses the core child order", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget root;
     auto*  first        = new Widget{&root};
     auto*  object_child = new Object{&root};
@@ -131,6 +131,8 @@ TEST_CASE("Widget parentage uses the core child order", "[tui][widget]")
 
 TEST_CASE("Widget reparenting and detaching update the core and typed parent links", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget old_parent;
     Widget new_parent;
     auto*  existing_child = new Widget{&new_parent};
@@ -153,6 +155,8 @@ TEST_CASE("Widget reparenting and detaching update the core and typed parent lin
 
 TEST_CASE("Widget rejects parenting cycles without changing the tree", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     OperationalLogGuard logs;
     logs.capture->set_level(LogLevel::Fatal);
     Widget root;
@@ -176,29 +180,24 @@ TEST_CASE("Widget rejects parenting cycles without changing the tree", "[tui][wi
     CHECK(child->child_widgets() == std::vector<Widget*>{grandchild});
 }
 
-TEST_CASE("Widget leaves its typed parent intact when core rejects an affinity mismatch", "[tui][widget]")
+TEST_CASE("Widget transfers preserve the application event loop", "[tui][widget]")
 {
-    OperationalLogGuard logs;
-    logs.capture->set_level(LogLevel::Fatal);
-    Widget old_parent;
-    auto*  child = new Widget{&old_parent};
-
-    // The existing tree has no affinity because it predates the application event loop.
-    Application app{0, nullptr};
-    Widget      new_parent;
-    REQUIRE(child->thread_ctx() != new_parent.thread_ctx());
-
-    CHECK_FALSE(child->set_parent(&new_parent));
-
-    CHECK(logs.capture->records().size() == 1);
-    CHECK(child->parent_widget() == &old_parent);
-    CHECK(child->parent() == &old_parent);
-    CHECK(old_parent.child_widgets() == std::vector<Widget*>{child});
-    CHECK(new_parent.children().empty());
+    TuiApplication app{0, nullptr};
+    Widget         old_parent;
+    Widget         new_parent;
+    auto*          child = new Widget{&old_parent};
+    REQUIRE(child->event_loop() == app.event_loop());
+    REQUIRE(child->set_parent(&new_parent));
+    CHECK(child->thread_ctx() == app.thread_ctx());
+    REQUIRE(child->set_parent(nullptr));
+    auto detached = std::unique_ptr<Widget>{child};
+    CHECK(detached->event_loop() == app.event_loop());
 }
 
 TEST_CASE("Widget ancestry distinguishes ancestors, self, and unrelated widgets", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget root;
     auto*  child      = new Widget{&root};
     auto*  grandchild = new Widget{child};
@@ -223,6 +222,8 @@ TEST_CASE("Widget ancestry distinguishes ancestors, self, and unrelated widgets"
 
 TEST_CASE("Widget ownership recursively detaches and deletes heap children", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     TrackedWidget::destroyed_count            = 0;
     TrackedWidget::detached_destruction_count = 0;
 
@@ -238,6 +239,8 @@ TEST_CASE("Widget ownership recursively detaches and deletes heap children", "[t
 
 TEST_CASE("A child can query and detach during widget parent teardown", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     OperationalLogGuard logs;
     logs.capture->set_level(LogLevel::Fatal);
 
@@ -278,6 +281,8 @@ TEST_CASE("A child can query and detach during widget parent teardown", "[tui][w
 
 TEST_CASE("Widget geometry starts empty and exposes its signed local coordinates", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget widget;
 
     CHECK(widget.geometry() == Rect{});
@@ -302,6 +307,8 @@ TEST_CASE("Widget geometry starts empty and exposes its signed local coordinates
 
 TEST_CASE("Widget margins inset local content without moving manual children", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget     parent;
     Rect const bounds{.x = -2, .y = 7, .width = 10, .height = 8};
     parent.set_geometry(bounds);
@@ -328,6 +335,8 @@ TEST_CASE("Widget margins inset local content without moving manual children", "
 
 TEST_CASE("Widget retains oversized margins and saturates outer hints", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     constexpr auto maximum = std::numeric_limits<int>::max();
     Widget         widget;
     widget.resize({.width = 3, .height = 2});
@@ -341,6 +350,8 @@ TEST_CASE("Widget retains oversized margins and saturates outer hints", "[tui][w
 
 TEST_CASE("Widget diagnoses all negative margins in one call and clamps only those sides", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     OperationalLogGuard logs;
     Widget              widget;
     widget.set_contents_margins(-1, 3, std::numeric_limits<int>::min(), 7);
@@ -352,6 +363,8 @@ TEST_CASE("Widget diagnoses all negative margins in one call and clamps only tho
 
 TEST_CASE("Widget size policies are independent and leave manual sizing unconstrained", "[tui][widget]")
 {
+    TuiApplication app{0, nullptr};
+
     OperationalLogGuard logs;
     Widget              widget;
     CHECK(widget.horizontal_size_policy() == SizePolicy::Preferred);
@@ -382,6 +395,8 @@ TEST_CASE("Widget size policies are independent and leave manual sizing unconstr
 
 TEST_CASE("Widget screen geometry includes ancestor positions and keeps its dimensions", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget root;
     auto*  child      = new Widget{&root};
     auto*  grandchild = new Widget{child};
@@ -398,6 +413,8 @@ TEST_CASE("Widget screen geometry includes ancestor positions and keeps its dime
 
 TEST_CASE("Widget screen coordinates saturate only after adding all offsets", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     constexpr auto maximum = std::numeric_limits<int>::max();
     constexpr auto minimum = std::numeric_limits<int>::min();
 
@@ -415,6 +432,8 @@ TEST_CASE("Widget screen coordinates saturate only after adding all offsets", "[
 
 TEST_CASE("Widget stores geometry before emitting the signal and changed component events", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     auto const                        original = Rect{.x = -3, .y = 5, .width = 4, .height = 8};
     auto                              expected = original;
     std::vector<GeometryNotification> notifications;
@@ -474,6 +493,8 @@ TEST_CASE("Widget stores geometry before emitting the signal and changed compone
 
 TEST_CASE("A nested geometry change preserves each notification's payload", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     auto const         first  = Rect{.x = 7};
     auto const         second = Rect{.x = 11};
     std::vector<Rect>  observed_geometry;
@@ -499,6 +520,8 @@ TEST_CASE("A nested geometry change preserves each notification's payload", "[tu
 
 TEST_CASE("Widget clamps negative dimensions before comparing or notifying", "[tui][widget][geometry]")
 {
+    TuiApplication app{0, nullptr};
+
     OperationalLogGuard logs;
     logs.capture->set_level(LogLevel::Fatal);
     std::vector<Rect> notified_geometry;
@@ -520,6 +543,8 @@ TEST_CASE("Widget clamps negative dimensions before comparing or notifying", "[t
 
 TEST_CASE("Widget recognizes typed geometry events independently of acceptance", "[tui][widget][event]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget      widget;
     MoveEvent   move{Point{}, Point{.x = 1}};
     ResizeEvent resize{Size{}, Size{.width = 1}};
@@ -617,33 +642,6 @@ TEST_CASE("Widget visibility events follow the effective subtree in both directi
 
     CHECK(child_changes == std::vector{true, false});
     CHECK_FALSE(child->visible());
-    CHECK(events.empty());
-}
-
-TEST_CASE("Showing a root without a TUI application leaves it hidden", "[tui][widget][visibility]")
-{
-    OperationalLogGuard logs;
-    logs.capture->set_level(LogLevel::Fatal);
-    std::vector<VisibilityObservation> events;
-    std::vector<bool>                  changes;
-    RecordingWidget                    root;
-    observe_effective_visibility(root, events);
-    root.visible_changed.connect([&changes](bool visible) -> void { changes.push_back(visible); });
-
-    SECTION("There is no core application")
-    {
-        CHECK_FALSE(root.show());
-    }
-    SECTION("The core application is not a TUI application")
-    {
-        Application app{0, nullptr};
-        CHECK_FALSE(root.show());
-    }
-
-    CHECK(logs.capture->records().size() == 1);
-    CHECK_FALSE(root.visible());
-    CHECK_FALSE(root.is_visible_to_root());
-    CHECK(changes.empty());
     CHECK(events.empty());
 }
 
@@ -1083,6 +1081,8 @@ TEST_CASE("Detaching during parent teardown supersedes a pending Hide event", "[
 
 TEST_CASE("Widget recognizes typed visibility events independently of acceptance", "[tui][widget][event]")
 {
+    TuiApplication app{0, nullptr};
+
     Widget    widget;
     ShowEvent show;
     HideEvent hide;

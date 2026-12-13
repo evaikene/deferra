@@ -1,7 +1,7 @@
-add_library(tui STATIC application.cpp geometry.cpp label.cpp layout_geometry_priv.cpp painter.cpp render_tree_priv.cpp renderer_priv.cpp screen_buffer.cpp text.cpp text_scanner_priv.cpp unicode_priv.cpp widget.cpp)
+add_library(tui STATIC application.cpp geometry.cpp label.cpp layout.cpp layout_geometry_priv.cpp layout_tree_priv.cpp painter.cpp render_tree_priv.cpp renderer_priv.cpp screen_buffer.cpp text.cpp text_scanner_priv.cpp unicode_priv.cpp widget.cpp)
 target_compile_features(tui PUBLIC cxx_std_20)
 target_link_libraries(tui PUBLIC core)
 
 jobu_install_library(tui tui COMPONENT Tui HEADERS
-    application.hpp cell.hpp events.hpp geometry.hpp label.hpp painter.hpp screen_buffer.hpp size_policy.hpp text.hpp widget.hpp
-    SUPPORT_HEADERS widget_priv.hpp)
+    application.hpp cell.hpp events.hpp geometry.hpp label.hpp layout.hpp painter.hpp screen_buffer.hpp size_policy.hpp text.hpp widget.hpp
+    SUPPORT_HEADERS layout_priv.hpp tui_object_priv.hpp widget_priv.hpp)

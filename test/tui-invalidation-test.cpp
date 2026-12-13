@@ -134,7 +134,8 @@ TEST_CASE("Label property changes repaint on the next frame without resizing", "
     // Coalesce both changes and expose the parent's background under the old text.
     label->set_text("longer still");
     label->set_text("ok");
-    CHECK(app.pending_damage() == bounds);
+    // Changed intrinsic hints request negotiation and a full frame.
+    CHECK(app.pending_damage() == root.rect());
     CHECK(app.row() == U".…cdef.");
     app.pump();
     CHECK(app.row() == U".ok....");
@@ -324,11 +325,12 @@ TEST_CASE("Old widget coverage is erased after geometry, visibility and parent c
 
 TEST_CASE("Invalid, unchanged and invisible requests leave the render task lane idle", "[tui][invalidation]")
 {
+    FrameProbe    app;
     int           root_paints = 0;
     PaintedWidget root{U'r'};
     root.count_paints(root_paints);
     root.update();
-    FrameProbe app;
+    CHECK_FALSE(app.render_queued());
     root.resize({.width = 5, .height = 1});
     REQUIRE(root.show());
     auto* parent = add_child(root, root.rect(), U'p');
@@ -600,25 +602,30 @@ TEST_CASE("Deferred child deletion leaves the following frame clean", "[tui][inv
 
 TEST_CASE("Queued renders expire with their application and the next application starts idle", "[tui][invalidation]")
 {
-    int           survivor_paints = 0;
-    PaintedWidget survivor{U's'};
-    survivor.count_paints(survivor_paints);
-    survivor.resize({.width = 1, .height = 1});
+    int paints = 0;
     {
         FrameProbe app;
-        REQUIRE(survivor.show());
-        REQUIRE(app.pending_damage());
+        {
+            PaintedWidget root{U's'};
+            root.count_paints(paints);
+            root.resize({.width = 1, .height = 1});
+            REQUIRE(root.show());
+        }
+        REQUIRE_FALSE(app.main_widget());
+        REQUIRE(app.render_queued());
         // Object teardown still owns the loop while delivering destroyed.
         auto* loop = app.event_loop();
         app.destroyed.connect([loop] { loop->process_events(EventFlag::Tasks); });
     }
-    CHECK(survivor_paints == 0);
+    CHECK(paints == 0);
 
     FrameProbe next;
     next.pump();
     CHECK_FALSE(next.pending_damage());
     CHECK(next.frame().size() == Size{});
-    REQUIRE(survivor.show());
+    PaintedWidget replacement{U'r'};
+    replacement.resize({.width = 1, .height = 1});
+    REQUIRE(replacement.show());
     next.pump();
-    CHECK(next.row() == U"s");
+    CHECK(next.row() == U"r");
 }

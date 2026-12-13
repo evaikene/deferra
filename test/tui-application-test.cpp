@@ -1,16 +1,26 @@
 #include <jb/tui/application.hpp>
 
 #include "support/operational_log_capture.hpp"
+#include "support/tui_layout.hpp"
 
 #include <jb/core/application.hpp>
 #include <jb/core/event.hpp>
 #include <jb/core/logging.hpp>
+#include <jb/core/scoped_event_loop.hpp>
 #include <jb/tui/events.hpp>
+#include <jb/tui/label.hpp>
+#include <jb/tui/layout.hpp>
 #include <jb/tui/widget.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cerrno>
+#include <cstdlib>
+#include <exception>
 #include <memory>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 
 using jb::core::Event;
 using jb::core::LogLevel;
@@ -31,6 +41,33 @@ public:
         return Widget::event(event);
     }
 };
+
+// Exercise fatal preconditions without aborting Catch2. Only explicit
+// termination after a returning fatal logger counts as success in the child.
+void require_lifetime_failure(void (*scenario)())
+{
+    auto const child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        OperationalLogGuard logs;
+        logs.capture->set_level(LogLevel::Fatal);
+        std::set_terminate([] {
+            auto capture = std::dynamic_pointer_cast<jb::test::OperationalLogCapture>(jb::core::logger());
+            std::_Exit(capture && capture->records().size() == 1 ? EXIT_SUCCESS : EXIT_FAILURE);
+        });
+        scenario();
+        std::_Exit(EXIT_FAILURE);
+    }
+
+    int   status = 0;
+    pid_t result;
+    do {
+        result = ::waitpid(child, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    REQUIRE(result == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == EXIT_SUCCESS);
+}
 
 } // namespace
 
@@ -113,28 +150,127 @@ TEST_CASE("TUI application clears the main widget before its destruction signal"
     CHECK(app.main_widget() == nullptr);
 }
 
-TEST_CASE("A main widget survives app teardown and a later app starts with an empty slot", "[tui][application]")
+TEST_CASE("Successive TUI applications each start with an empty main-widget slot", "[tui][application]")
 {
-    bool    destroyed = false;
-    Widget* survivor  = nullptr;
-    {
+    for (int i = 0; i < 2; ++i) {
         Application app{0, nullptr};
-        survivor = new Widget;
-        survivor->destroyed.connect([&destroyed]() -> void { destroyed = true; });
-
-        CHECK(app.set_main_widget(survivor));
-        CHECK(app.main_widget() == survivor);
+        CHECK(app.main_widget() == nullptr);
+        Widget root;
+        REQUIRE(app.set_main_widget(&root));
+        CHECK(app.main_widget() == &root);
     }
-    REQUIRE_FALSE(destroyed);
-    auto widget = std::unique_ptr<Widget>{survivor};
+}
 
-    Application next{0, nullptr};
-    CHECK(next.main_widget() == nullptr);
+TEST_CASE("Child widgets inherit the application loop while a temporary loop is current", "[tui][application]")
+{
+    Application     app{0, nullptr};
+    Widget          root;
+    Widget*         child = nullptr;
+    jb::tui::Label* label = nullptr;
 
-    Widget replacement;
-    REQUIRE(next.set_main_widget(&replacement));
-    widget.reset();
+    {
+        auto loop = jb::core::ScopedEventLoop::create();
+        REQUIRE(loop);
+        child = new Widget{&root};
+        label = new jb::tui::Label{"text", child};
+        REQUIRE(child->event_loop() == app.event_loop());
+        REQUIRE(label->event_loop() == app.event_loop());
+    }
 
-    CHECK(destroyed);
-    CHECK(next.main_widget() == &replacement);
+    // Both children outlive the temporary loop.
+    CHECK(child->thread_ctx() == app.thread_ctx());
+    CHECK(label->thread_ctx() == app.thread_ctx());
+}
+
+TEST_CASE("Widgets and layouts require the live TUI application and its thread", "[tui][application]")
+{
+    SECTION("Widget without an application")
+    {
+        require_lifetime_failure([] { Widget widget; });
+    }
+    SECTION("Detached layout without an application")
+    {
+        require_lifetime_failure([] { jb::test::ProbeLayout layout; });
+    }
+    SECTION("Label with a Core-only application")
+    {
+        require_lifetime_failure([] {
+            jb::core::Application core{0, nullptr};
+            jb::tui::Label        label{"text"};
+        });
+    }
+    SECTION("Construction on a different thread")
+    {
+        require_lifetime_failure([] {
+            Application app{0, nullptr};
+            std::thread worker{[] { Widget widget; }};
+            worker.join();
+        });
+    }
+    SECTION("A temporary event loop would leave a root widget with dangling affinity")
+    {
+        require_lifetime_failure([] {
+            Application app{0, nullptr};
+            auto        loop = jb::core::ScopedEventLoop::create();
+            if (!loop) {
+                std::_Exit(EXIT_FAILURE);
+            }
+            Widget root;
+        });
+    }
+    SECTION("A temporary event loop would leave the layout with dangling affinity")
+    {
+        require_lifetime_failure([] {
+            Application app{0, nullptr};
+            auto        loop = jb::core::ScopedEventLoop::create();
+            if (!loop) {
+                std::_Exit(EXIT_FAILURE);
+            }
+            jb::test::ProbeLayout layout;
+        });
+    }
+    SECTION("Destruction on a different thread")
+    {
+        require_lifetime_failure([] {
+            Application app{0, nullptr};
+            auto        widget = std::make_unique<Widget>();
+            std::thread worker{[&] { widget.reset(); }};
+            worker.join();
+        });
+    }
+}
+
+TEST_CASE("TUI application shutdown requires complete widget and layout teardown", "[tui][application]")
+{
+    SECTION("Hidden unregistered widget")
+    {
+        require_lifetime_failure([] {
+            auto   app = std::make_unique<Application>(0, nullptr);
+            Widget hidden;
+            app.reset();
+        });
+    }
+    SECTION("Taken layout after its host has been destroyed")
+    {
+        require_lifetime_failure([] {
+            auto                             app = std::make_unique<Application>(0, nullptr);
+            std::unique_ptr<jb::tui::Layout> detached;
+            {
+                Widget host;
+                if (!host.set_layout(new jb::test::ProbeLayout{&host})) {
+                    std::_Exit(EXIT_FAILURE);
+                }
+                detached.reset(host.take_layout());
+            }
+            app.reset();
+        });
+    }
+    SECTION("Core destruction observers are still running")
+    {
+        require_lifetime_failure([] {
+            auto   app = std::make_unique<Application>(0, nullptr);
+            Widget last;
+            last.destroyed.connect(app.get(), [&] { app.reset(); });
+        });
+    }
 }

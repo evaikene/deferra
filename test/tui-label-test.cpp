@@ -4,6 +4,7 @@
 #include <jb/core/application.hpp>
 #include <jb/core/logging.hpp>
 #include <jb/core/signal.hpp>
+#include <jb/tui/application.hpp>
 #include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
@@ -40,6 +41,8 @@ using jb::tui::Widget;
 
 TEST_CASE("Label defaults to an empty left-aligned line with right elision", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     Label label;
     CHECK(label.text().empty());
     CHECK(label.alignment().bits() == (AlignLeft | AlignVCenter).bits());
@@ -52,6 +55,8 @@ TEST_CASE("Label defaults to an empty left-aligned line with right elision", "[t
 
 TEST_CASE("Label owns the original bytes and accepts a view into its own storage", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     std::string source{"a\0b\xff\nnext"sv};
     Label       label{source};
     source.front() = 'x';
@@ -72,6 +77,8 @@ TEST_CASE("Label owns the original bytes and accepts a view into its own storage
 
 TEST_CASE("A widget parent destroys its label child", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     int    destroyed = 0;
     Widget observer;
     {
@@ -87,6 +94,8 @@ TEST_CASE("A widget parent destroys its label child", "[tui][label]")
 
 TEST_CASE("Label stores effective alignment and falls back on invalid properties", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     jb::test::OperationalLogGuard logs;
     Label                         label;
     label.set_alignment(AlignRight);
@@ -109,6 +118,8 @@ TEST_CASE("Label stores effective alignment and falls back on invalid properties
 
 TEST_CASE("Virtual size hints measure the full first line independently of geometry", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     Widget base;
     base.resize({.width = 4, .height = 2});
     CHECK(base.size_hint() == Size{});
@@ -131,6 +142,8 @@ TEST_CASE("Virtual size hints measure the full first line independently of geome
 
 TEST_CASE("Label hints include each margin once regardless of available content space", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     Label label;
     label.set_contents_margins(2, 1, 3, 5);
     CHECK(label.size_hint() == Size{.width = 5, .height = 7});
@@ -152,6 +165,8 @@ TEST_CASE("Label hints include each margin once regardless of available content 
 
 TEST_CASE("Label paints styled whole clusters and elides on the middle row", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     Label label{"\x1b[31me\u0301界xy"};
     label.resize({.width = 4, .height = 3});
     ScreenBuffer buffer;
@@ -180,6 +195,8 @@ TEST_CASE("Label paints styled whole clusters and elides on the middle row", "[t
 
 TEST_CASE("A clipped paint event preserves the label's alignment and elision width", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     Label label{"abc"};
     label.resize({.width = 7, .height = 3});
     label.set_alignment(AlignRight | AlignBottom);
@@ -207,6 +224,8 @@ TEST_CASE("A clipped paint event preserves the label's alignment and elision wid
 
 TEST_CASE("Clipping preserves alignment and elision inside the full label contents", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     Label label{"abc"};
     label.resize({.width = 10, .height = 5});
     label.set_contents_margins(2, 1, 2, 1);
@@ -234,6 +253,8 @@ TEST_CASE("Clipping preserves alignment and elision inside the full label conten
 
 TEST_CASE("Only sanitized first-line content reaches label cells and renderer output", "[tui][label]")
 {
+    jb::tui::Application app{0, nullptr};
+
     struct Output final : jb::tui::detail::TerminalOutput {
         auto write(std::string_view bytes) -> bool override
         {

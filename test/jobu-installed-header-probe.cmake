@@ -17,6 +17,25 @@ endforeach()
 
 # Exercise the installed extension hook separately from ordinary public headers.
 if(TARGET tui)
+    set(layout_source "${JOBU_HEADER_PROBE_DIRECTORY}/layout_subclass.cpp")
+    file(WRITE "${layout_source}" [=[
+#include <jb/tui/layout.hpp>
+#include <jb/tui/layout_priv.hpp>
+
+struct CustomLayoutPrivate : jb::tui::priv::LayoutPrivate {};
+
+class CustomLayout final : public jb::tui::Layout {
+public:
+    CustomLayout()
+        : Layout(*new CustomLayoutPrivate)
+    {}
+
+    void arrange(jb::tui::Rect) override {}
+    auto compute_size_hints() const -> jb::tui::LayoutSizeHints override { return {}; }
+};
+]=])
+    list(APPEND JOBU_HEADER_PROBE_SOURCES "${layout_source}")
+
     set(widget_source "${JOBU_HEADER_PROBE_DIRECTORY}/widget_subclass.cpp")
     file(WRITE "${widget_source}" [=[
 #include <jb/tui/widget.hpp>

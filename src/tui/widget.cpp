@@ -2,7 +2,9 @@
 
 #include "application.hpp"
 #include "geometry_priv.hpp"
+#include "layout.hpp"
 #include "layout_geometry_priv.hpp"
+#include "layout_tree_priv.hpp"
 #include "widget_priv.hpp"
 
 #include <jb/core/application.hpp>
@@ -165,13 +167,22 @@ Widget::Widget(Widget* parent)
 {}
 
 Widget::Widget(priv::WidgetPrivate& data, Widget* parent)
-    : Object(data, parent)
+    : Object(data.bind_application(parent), parent)
 {}
 
 Widget::~Widget()
 {
-    auto const  previous       = displayed_region(rect());
-    auto const* data           = d_ptr<priv::WidgetPrivate const>();
+    auto* data = d_ptr<priv::WidgetPrivate>();
+    data->check_application_thread();
+    auto const previous = displayed_region(rect());
+
+    // Unlink both roles before Core can notify observers or claim the children.
+    data->tearing_down = true;
+    remove_membership();
+    if (data->layout) {
+        data->layout->detach();
+    }
+
     auto const& owned_children = children();
     if (!owned_children.empty()) {
         auto const visible_during_teardown = is_visible_to_root();
@@ -228,13 +239,28 @@ auto Widget::set_parent(Widget* parent) -> bool
 
     auto const was_visible = is_visible_to_root();
 
-    auto const previous = displayed_region(rect());
+    auto*      old_parent = parent_widget();
+    auto const previous   = displayed_region(rect());
     if (!Object::set_parent(parent)) {
         return false;
     }
 
-    d_ptr<priv::WidgetPrivate>()->parent_visibility_during_teardown.reset();
-    jb::core::ScopeExit repaint{[&] { invalidate_change(previous); }};
+    auto* data = d_ptr<priv::WidgetPrivate>();
+    data->parent_visibility_during_teardown.reset();
+
+    // A rejected transfer must leave membership intact. Invalidate both
+    // participating chains before observers can ask for their new hints.
+    if (data->manager) {
+        remove_membership();
+    }
+    else if (old_parent && visible()) {
+        old_parent->update_geometry();
+    }
+    invalidate_requirements();
+    jb::core::ScopeExit repaint{[&] {
+        request_layout();
+        invalidate_change(previous);
+    }};
     VisibilityNotifications{*this, was_visible}.send();
     return true;
 }
@@ -289,12 +315,14 @@ auto Widget::height() const -> int
 
 auto Widget::size_hint() const -> Size
 {
-    return priv::add_margins({}, contents_margins());
+    auto* active = layout();
+    return priv::add_margins(active ? active->size_hint() : Size{}, contents_margins());
 }
 
 auto Widget::minimum_size_hint() const -> Size
 {
-    return priv::add_margins({}, contents_margins());
+    auto* active = layout();
+    return priv::add_margins(active ? active->minimum_size_hint() : Size{}, contents_margins());
 }
 
 void Widget::set_size_policy(SizePolicy horizontal, SizePolicy vertical)
@@ -309,7 +337,7 @@ void Widget::set_size_policy(SizePolicy horizontal, SizePolicy vertical)
 
     data->horizontal_policy = horizontal;
     data->vertical_policy   = vertical;
-    update();
+    update_geometry();
 }
 
 auto Widget::horizontal_size_policy() const -> SizePolicy
@@ -342,7 +370,7 @@ void Widget::set_contents_margins(Margins margins)
     }
 
     data->contents_margins = effective;
-    update();
+    update_geometry();
 }
 
 void Widget::set_contents_margins(int left, int top, int right, int bottom)
@@ -375,6 +403,11 @@ auto Widget::screen_rect() const -> Rect
 
 auto Widget::set_geometry(Rect geometry) -> void
 {
+    set_geometry_impl(geometry, nullptr);
+}
+
+void Widget::set_geometry_impl(Rect geometry, priv::LayoutPassContext* assignment)
+{
     if (geometry.width < 0 || geometry.height < 0) {
         jb::core::log_fatal("Widget::set_geometry: width and height must be nonnegative");
         geometry.width  = std::max(geometry.width, 0);
@@ -392,9 +425,33 @@ auto Widget::set_geometry(Rect geometry) -> void
     auto const previous = displayed_region(rect());
     Size const old_size{.width = old_geometry.width, .height = old_geometry.height};
     Size const new_size{.width = geometry.width, .height = geometry.height};
-    data->geometry = geometry;
+    bool const resized     = old_size != new_size;
+    bool const frame_owned = assignment != nullptr && assignment->origin == priv::LayoutOrigin::Frame;
+    data->geometry         = geometry;
 
-    jb::core::ScopeExit repaint{[&] { invalidate_change(previous, old_size != new_size); }};
+    // A public call inside an assignment has its own origin. Exclude nested
+    // pumps through damage bookkeeping, even if a callback installs the first layout.
+    priv::FrameExclusion exclusion{resized && assignment == nullptr};
+    if (resized && data->layout) {
+        data->layout->invalidate_bounds();
+    }
+    if (assignment == nullptr && data->manager && visible()) {
+        data->manager->invalidate_bounds();
+        request_layout();
+    }
+
+    bool                completed = false;
+    jb::core::ScopeExit repaint{[&] {
+        if (resized && !completed && layout()) {
+            retain_layout();
+        }
+        // Routine frame assignments are covered by the coming paint. They
+        // must not manufacture a fresh retry if arrangement later throws.
+        if (!frame_owned) {
+            invalidate_change(previous, resized && visible());
+        }
+    }};
+
     emit(geometry_changed, geometry);
 
     Point const old_pos{.x = old_geometry.x, .y = old_geometry.y};
@@ -404,10 +461,22 @@ auto Widget::set_geometry(Rect geometry) -> void
         jb::core::Application::send_event(this, notification);
     }
 
-    if (old_size != new_size) {
+    if (resized) {
         ResizeEvent notification{old_size, new_size};
         jb::core::Application::send_event(this, notification);
+
+        // A notification may replace the layout or resize again. Only the
+        // current attachment and current contents are authoritative here.
+        if (auto* active = layout()) {
+            if (!assignment || (assignment->origin == priv::LayoutOrigin::Resize && assignment->current())) {
+                active->apply({.origin = priv::LayoutOrigin::Resize, .target = contents_rect(), .outer = assignment});
+            }
+            else if (!frame_owned) {
+                request_layout();
+            }
+        }
     }
+    completed = true;
 }
 
 auto Widget::move(Point pos) -> void
@@ -483,7 +552,8 @@ auto Widget::set_visible(bool visible) -> bool
     auto* data = d_ptr<priv::WidgetPrivate>();
     if (data->visible == visible) {
         if (newly_registered) {
-            Application::instance()->request_full_repaint();
+            invalidate_subtree();
+            request_layout();
         }
         return true;
     }
@@ -492,7 +562,28 @@ auto Widget::set_visible(bool visible) -> bool
     auto const previous    = displayed_region(rect());
     data->visible          = visible;
 
-    jb::core::ScopeExit     repaint{[&] { invalidate_change(previous, newly_registered); }};
+    invalidate_requirements();
+    if (visible) {
+        invalidate_subtree();
+    }
+
+    // Hiding removes a previously participating item. Its new hidden boundary
+    // would otherwise prevent the parent from reclaiming its allocation.
+    if (!visible && parent_widget()) {
+        parent_widget()->invalidate_requirements();
+    }
+    jb::core::ScopeExit     repaint{[&] {
+        if (visible) {
+            request_layout();
+        }
+        else if (auto* parent = parent_widget()) {
+            parent->request_layout();
+        }
+        else if (Application::is_registered_main_widget(this)) {
+            Application::instance()->request_layout();
+        }
+        invalidate_change(previous, newly_registered);
+    }};
     VisibilityNotifications notifications{*this, was_visible};
     emit(visible_changed, visible);
     notifications.send();
@@ -535,6 +626,65 @@ void Widget::invalidate_change(Rect previous, bool full_if_main)
             app->request_repaint(damage);
         }
     }
+}
+
+void Widget::invalidate_requirements()
+{
+    for (auto* current = this; current; current = current->parent_widget()) {
+        auto* data = current->d_ptr<priv::WidgetPrivate>();
+        ++data->requirements;
+        data->geometry_dirty = true;
+        if (data->layout) {
+            data->layout->invalidate_hints();
+        }
+        // A hidden container still answers for its locally shown descendants.
+        if (!data->visible) {
+            break;
+        }
+    }
+}
+
+void Widget::invalidate_subtree() const
+{
+    // Showing or registering an ancestor also activates descendants whose
+    // own visibility did not change. Their intrinsic caches remain valid.
+    if (auto* active = layout()) {
+        active->invalidate_bounds();
+    }
+    for (auto* child : child_widgets()) {
+        if (child->visible()) {
+            child->invalidate_subtree();
+        }
+    }
+}
+
+auto Widget::retain_layout() -> Widget*
+{
+    for (auto* current = this; current; current = current->parent_widget()) {
+        current->d_ptr<priv::WidgetPrivate>()->geometry_dirty = true;
+        if (!current->visible()) {
+            return nullptr;
+        }
+        if (!current->parent_widget()) {
+            return current;
+        }
+    }
+    return nullptr;
+}
+
+void Widget::request_layout()
+{
+    // Intrinsic changes can bring clipped or zero-sized items into view.
+    // Only visibility and registration determine whether to post work.
+    if (auto* root = retain_layout(); root && Application::is_registered_main_widget(root)) {
+        Application::instance()->request_layout();
+    }
+}
+
+void Widget::update_geometry()
+{
+    invalidate_requirements();
+    request_layout();
 }
 
 void Widget::update()

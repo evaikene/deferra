@@ -59,6 +59,8 @@ auto row(ScreenBuffer const& buffer, int y) -> std::u32string
 
 TEST_CASE("Widget dispatches only a genuine paint event and borrows its painter", "[tui][paint]")
 {
+    jb::tui::Application app{0, nullptr};
+
     STATIC_CHECK(EventTypes::Paint == EventTypes::TuiBase + 5);
     ScreenBuffer buffer;
     Painter      painter{buffer};
