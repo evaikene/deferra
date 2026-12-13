@@ -4,6 +4,7 @@
 #include "layout_geometry_priv.hpp"
 #include "text_priv.hpp"
 
+#include <jb/core/scope_exit.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/painter.hpp>
@@ -37,8 +38,19 @@ void Label::set_text(std::string_view text)
     }
 
     // The view may borrow part of the old string. Copy it before replacing storage.
-    data->text = std::string{text};
-    update();
+    auto       replacement = std::string{text};
+    auto const preferred   = size_hint();
+    auto const minimum     = minimum_size_hint();
+    data->text.swap(replacement);
+
+    // A throwing override after the commit must leave the new text paintable.
+    jb::core::ScopeExit changed{[&] { update_geometry(); }};
+    auto const          new_preferred = size_hint();
+    auto const          new_minimum   = minimum_size_hint();
+    if (preferred == new_preferred && minimum == new_minimum) {
+        changed.release();
+        update();
+    }
 }
 
 auto Label::alignment() const -> Alignment

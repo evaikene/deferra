@@ -2,24 +2,29 @@
 
 #include "application_priv.hpp"
 #include "geometry_priv.hpp"
+#include "layout_tree_priv.hpp"
 #include "render_tree_priv.hpp"
+#include "tui_object_priv.hpp"
 #include "widget.hpp"
+#include "widget_priv.hpp"
 
 #include <jb/core/application.hpp>
 #include <jb/core/event_loop.hpp>
 #include <jb/core/logging.hpp>
 #include <jb/core/scope_exit.hpp>
+#include <jb/core/thread_context.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/painter.hpp>
 
 #include <atomic>
+#include <exception>
 #include <memory>
+#include <utility>
 
 namespace jb::tui {
 namespace {
 
-// This slot belongs to the active core application's lifetime. Widget teardown
-// checks it even for unregistered widgets that live on other threads.
+// Registration borrows the main widget independently of lifetime tracking.
 constinit std::atomic<Widget*> registered_main_widget{nullptr};
 
 auto present_frame(priv::ApplicationPrivate& data, Widget* root, Rect viewport) -> bool
@@ -41,7 +46,48 @@ Application::Application(int argc, char const* argv[])
 Application::~Application()
 {
     if (jb::core::Application::instance() == this) {
+        // Core will destroy the event loop. Even a hidden tree or an inactive
+        // layout still has affinity to it and cannot survive that boundary.
+        auto const count = d_ptr<priv::ApplicationPrivate>()->live_objects;
+        if (count != 0) {
+            jb::core::log_fatal("TUI Application destroyed with {} live Widget or Layout objects", count);
+            std::terminate();
+        }
         registered_main_widget.store(nullptr, std::memory_order_relaxed);
+    }
+}
+
+auto priv::TuiObjectPrivate::bind_application(Widget const* object_parent) -> TuiObjectPrivate&
+{
+    _application = Application::instance();
+    check_application_thread();
+
+    // Match Object's choice before linking the child. Even when a temporary
+    // loop is current, a child widget inherits its parent's application loop.
+    auto* loop = object_parent ? object_parent->event_loop() : jb::core::EventLoop::current();
+    if (loop != _application->event_loop()) {
+        jb::core::log_fatal("Widget and Layout construction requires the TUI Application event loop");
+        std::terminate();
+    }
+    ++_application->d_ptr<ApplicationPrivate>()->live_objects;
+    return *this;
+}
+
+void priv::TuiObjectPrivate::check_application_thread() const
+{
+    if (!_application || _application != Application::instance() ||
+        _application->thread_ctx() != jb::core::ThreadCtx::current()) {
+        jb::core::log_fatal("Widget and Layout require a live TUI Application on the current thread");
+        std::terminate();
+    }
+}
+
+priv::TuiObjectPrivate::~TuiObjectPrivate()
+{
+    // Unbound subclass data can be discarded before Object ever owns it.
+    // Bound data survives destroyed observers and recursive child deletion.
+    if (_application) {
+        --_application->d_ptr<ApplicationPrivate>()->live_objects;
     }
 }
 
@@ -64,10 +110,13 @@ auto Application::set_main_widget(Widget* widget) -> bool
 
     auto* previous = registered_main_widget.exchange(widget, std::memory_order_relaxed);
     if (previous != widget) {
+        if (widget && widget->visible()) {
+            widget->invalidate_subtree();
+        }
         if (!widget && previous) {
             d_ptr<priv::ApplicationPrivate>()->last_viewport = previous->size();
         }
-        request_full_repaint();
+        request_layout();
     }
     return true;
 }
@@ -128,10 +177,45 @@ void Application::request_full_repaint()
     schedule_render();
 }
 
+void Application::request_layout()
+{
+    d_ptr<priv::ApplicationPrivate>()->pending_layout = true;
+    request_full_repaint();
+}
+
+priv::FrameExclusion::FrameExclusion(bool acquire)
+{
+    if (!acquire) {
+        return;
+    }
+    auto* app = Application::instance();
+    if (!app || app->thread_ctx() != jb::core::ThreadCtx::current()) {
+        return;
+    }
+
+    auto* data = app->d_ptr<ApplicationPrivate>();
+    if (data->phase == FramePhase::Idle) {
+        data->phase = FramePhase::Layout;
+        _owner      = app;
+    }
+    else {
+        _nested = true;
+    }
+}
+
+priv::FrameExclusion::~FrameExclusion()
+{
+    if (_owner && Application::instance() == _owner) {
+        _owner->d_ptr<ApplicationPrivate>()->phase = FramePhase::Idle;
+        _owner->schedule_render();
+    }
+}
+
 void Application::schedule_render()
 {
     auto* data = d_ptr<priv::ApplicationPrivate>();
-    if (data->rendering || !data->pending_dirty || !data->queued_render.expired()) {
+    if (data->phase != priv::FramePhase::Idle || (!data->pending_layout && !data->pending_dirty) ||
+        !data->queued_render.expired()) {
         return;
     }
 
@@ -154,22 +238,47 @@ void Application::render_frame()
 {
     auto* data = d_ptr<priv::ApplicationPrivate>();
     data->queued_render.reset();
-    data->pending_dirty.reset();
-
-    bool write_failed = false;
-    {
-        // Updates made during painting belong to a later task, even if a callback unwinds.
-        // A failed output write waits for the next external invalidation to retry.
-        data->rendering = true;
-        jb::core::ScopeExit finish_pass{[&] {
-            data->rendering = false;
-            if (!write_failed) {
-                schedule_render();
-            }
-        }};
-        write_failed = !present_frame(*data, main_widget(), viewport());
+    if (data->phase != priv::FramePhase::Idle) {
+        // A direct call pumped the queued task. Its phase owner will repost.
+        return;
     }
 
+    bool const requested = std::exchange(data->pending_layout, false);
+    data->pending_dirty.reset();
+    bool write_failed = false;
+    data->phase       = priv::FramePhase::Layout;
+    jb::core::ScopeExit finish{[&] {
+        data->phase = priv::FramePhase::Idle;
+        if (!write_failed) {
+            schedule_render();
+        }
+    }};
+
+    auto* root = main_widget();
+    if (root && root->visible() && (requested || root->d_ptr<priv::WidgetPrivate>()->geometry_dirty)) {
+        auto const          lifetime = root->d_ptr<priv::WidgetPrivate>()->lifetime;
+        jb::core::ScopeExit interrupted{[&] {
+            if (lifetime->alive.load()) {
+                root->retain_layout();
+            }
+        }};
+        auto const          result = priv::run_layout_pass(*root, data->pending_layout);
+        if (result == priv::LayoutResult::Failed) {
+            return;
+        }
+        if (result == priv::LayoutResult::Invalidated || !lifetime->alive.load() || main_widget() != root ||
+            data->pending_layout) {
+            request_layout();
+            return;
+        }
+        interrupted.release();
+    }
+
+    // A coherent full paint absorbs ordinary damage raised during layout.
+    // Anything requested after this point belongs to a later task.
+    data->pending_dirty.reset();
+    data->phase  = priv::FramePhase::Paint;
+    write_failed = !present_frame(*data, main_widget(), viewport());
     if (write_failed) {
         jb::core::log_error("TUI frame presentation failed");
     }

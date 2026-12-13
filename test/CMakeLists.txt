@@ -36,6 +36,15 @@ if(TARGET tui)
     target_link_libraries(tui-label-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-label-test COMMAND tui-label-test)
 
+    add_executable(tui-layout-test tui-layout-test.cpp)
+    target_link_libraries(tui-layout-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-layout-test COMMAND tui-layout-test)
+
+    add_executable(tui-layout-invalidation-test tui-layout-invalidation-test.cpp)
+    target_include_directories(tui-layout-invalidation-test PRIVATE ../src/tui)
+    target_link_libraries(tui-layout-invalidation-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-layout-invalidation-test COMMAND tui-layout-invalidation-test)
+
     add_executable(tui-layout-allocation-test tui-layout-allocation-test.cpp)
     target_include_directories(tui-layout-allocation-test PRIVATE ../src/tui)
     target_link_libraries(tui-layout-allocation-test PRIVATE tui Catch2::Catch2WithMain)

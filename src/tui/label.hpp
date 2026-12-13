@@ -10,7 +10,7 @@ namespace jb::tui {
 
 /// Displays the first line of UTF-8 text using the painter's current style.
 /// The default size policies are Preferred horizontally and Fixed vertically.
-/// Effective property changes request a coalesced repaint. Geometry remains manual.
+/// Effective property changes request a coalesced repaint.
 class Label : public Widget {
 public:
     /// Copies the original bytes. A parent takes ownership, so parented labels must be heap-allocated.
@@ -21,7 +21,9 @@ public:
     [[nodiscard]] auto text() const -> std::string_view;
 
     /// Copies the input, which may be a substring of text(). Only display and measurement
-    /// sanitize the text. A change updates the hints without resizing the label.
+    /// sanitize the text. A change in either virtual hint requests deferred
+    /// negotiation, otherwise only repaint is needed. Equal input does nothing.
+    /// @throws Any exception from virtual hint queries.
     void set_text(std::string_view text);
 
     /// Returns the effective alignment, initially AlignLeft | AlignVCenter.
