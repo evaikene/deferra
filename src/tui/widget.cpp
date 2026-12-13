@@ -2,6 +2,7 @@
 
 #include "application.hpp"
 #include "geometry_priv.hpp"
+#include "layout_geometry_priv.hpp"
 #include "widget_priv.hpp"
 
 #include <jb/core/application.hpp>
@@ -10,6 +11,7 @@
 #include <jb/core/object.hpp>
 #include <jb/core/scope_exit.hpp>
 #include <jb/tui/events.hpp>
+#include <jb/tui/size_policy.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -287,18 +289,70 @@ auto Widget::height() const -> int
 
 auto Widget::size_hint() const -> Size
 {
-    return {};
+    return priv::add_margins({}, contents_margins());
 }
 
 auto Widget::minimum_size_hint() const -> Size
 {
-    return {};
+    return priv::add_margins({}, contents_margins());
+}
+
+void Widget::set_size_policy(SizePolicy horizontal, SizePolicy vertical)
+{
+    horizontal = priv::normalize_size_policy(horizontal);
+    vertical   = priv::normalize_size_policy(vertical);
+
+    auto* data = d_ptr<priv::WidgetPrivate>();
+    if (data->horizontal_policy == horizontal && data->vertical_policy == vertical) {
+        return;
+    }
+
+    data->horizontal_policy = horizontal;
+    data->vertical_policy   = vertical;
+    update();
+}
+
+auto Widget::horizontal_size_policy() const -> SizePolicy
+{
+    return d_ptr<priv::WidgetPrivate const>()->horizontal_policy;
+}
+
+auto Widget::vertical_size_policy() const -> SizePolicy
+{
+    return d_ptr<priv::WidgetPrivate const>()->vertical_policy;
 }
 
 auto Widget::rect() const -> Rect
 {
     auto const dimensions = size();
     return {.width = dimensions.width, .height = dimensions.height};
+}
+
+auto Widget::contents_margins() const -> Margins
+{
+    return d_ptr<priv::WidgetPrivate const>()->contents_margins;
+}
+
+void Widget::set_contents_margins(Margins margins)
+{
+    auto const effective = priv::normalize_margins(margins);
+    auto*      data      = d_ptr<priv::WidgetPrivate>();
+    if (data->contents_margins == effective) {
+        return;
+    }
+
+    data->contents_margins = effective;
+    update();
+}
+
+void Widget::set_contents_margins(int left, int top, int right, int bottom)
+{
+    set_contents_margins({.left = left, .top = top, .right = right, .bottom = bottom});
+}
+
+auto Widget::contents_rect() const -> Rect
+{
+    return priv::contents_rect(size(), contents_margins());
 }
 
 auto Widget::screen_rect() const -> Rect

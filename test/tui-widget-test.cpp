@@ -10,6 +10,7 @@
 #include <jb/tui/application.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/size_policy.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -27,12 +28,14 @@ using jb::core::Signal;
 using jb::test::OperationalLogGuard;
 using jb::tui::EventTypes;
 using jb::tui::HideEvent;
+using jb::tui::Margins;
 using jb::tui::MoveEvent;
 using jb::tui::Point;
 using jb::tui::Rect;
 using jb::tui::ResizeEvent;
 using jb::tui::ShowEvent;
 using jb::tui::Size;
+using jb::tui::SizePolicy;
 using jb::tui::Widget;
 using TuiApplication = jb::tui::Application;
 
@@ -295,6 +298,86 @@ TEST_CASE("Widget geometry starts empty and exposes its signed local coordinates
     CHECK(widget.height() == 9);
     CHECK(widget.rect() == Rect{.width = 7, .height = 9});
     CHECK(widget.screen_rect() == geometry);
+}
+
+TEST_CASE("Widget margins inset local content without moving manual children", "[tui][widget][geometry]")
+{
+    Widget     parent;
+    Rect const bounds{.x = -2, .y = 7, .width = 10, .height = 8};
+    parent.set_geometry(bounds);
+    auto* child = new Widget{&parent};
+    child->resize({.width = 1, .height = 1});
+    CHECK(parent.contents_margins() == Margins{});
+    CHECK(parent.contents_rect() == parent.rect());
+
+    parent.set_contents_margins(2, 1, 3, 4);
+    CHECK(parent.contents_margins() == Margins{.left = 2, .top = 1, .right = 3, .bottom = 4});
+    CHECK(parent.contents_rect() == Rect{.x = 2, .y = 1, .width = 5, .height = 3});
+    CHECK(parent.size_hint() == Size{.width = 5, .height = 5});
+    CHECK(parent.minimum_size_hint() == parent.size_hint());
+    CHECK(parent.geometry() == bounds);
+    CHECK(child->pos() == Point{});
+    CHECK(child->screen_rect() == Rect{.x = -2, .y = 7, .width = 1, .height = 1});
+
+    parent.resize({.width = 1, .height = 8});
+    CHECK(parent.contents_rect() == Rect{.x = 1, .y = 1, .width = 0, .height = 3});
+    parent.resize({.width = 10, .height = 3});
+    CHECK(parent.contents_rect() == Rect{.x = 2, .y = 1, .width = 5, .height = 0});
+    CHECK(parent.size_hint() == Size{.width = 5, .height = 5});
+}
+
+TEST_CASE("Widget retains oversized margins and saturates outer hints", "[tui][widget][geometry]")
+{
+    constexpr auto maximum = std::numeric_limits<int>::max();
+    Widget         widget;
+    widget.resize({.width = 3, .height = 2});
+    Margins const margins{.left = maximum, .top = 1, .right = maximum, .bottom = maximum};
+    widget.set_contents_margins(margins);
+    CHECK(widget.contents_margins() == margins);
+    CHECK(widget.contents_rect() == Rect{.x = 3, .y = 1});
+    CHECK(widget.size_hint() == Size{.width = maximum, .height = maximum});
+    CHECK(widget.minimum_size_hint() == widget.size_hint());
+}
+
+TEST_CASE("Widget diagnoses all negative margins in one call and clamps only those sides", "[tui][widget]")
+{
+    OperationalLogGuard logs;
+    Widget              widget;
+    widget.set_contents_margins(-1, 3, std::numeric_limits<int>::min(), 7);
+    CHECK(widget.contents_margins() == Margins{.top = 3, .bottom = 7});
+    auto const records = logs.capture->records();
+    REQUIRE(records.size() == 1);
+    CHECK(records.front().level == LogLevel::Fatal);
+}
+
+TEST_CASE("Widget size policies are independent and leave manual sizing unconstrained", "[tui][widget]")
+{
+    OperationalLogGuard logs;
+    Widget              widget;
+    CHECK(widget.horizontal_size_policy() == SizePolicy::Preferred);
+    CHECK(widget.vertical_size_policy() == SizePolicy::Preferred);
+
+    auto const policy = GENERATE(SizePolicy::Fixed, SizePolicy::Minimum, SizePolicy::Preferred, SizePolicy::Expanding);
+    widget.set_size_policy(policy, policy);
+    CHECK(widget.horizontal_size_policy() == policy);
+    CHECK(widget.vertical_size_policy() == policy);
+    widget.resize({.width = 4, .height = 3});
+    CHECK(widget.size() == Size{.width = 4, .height = 3});
+    CHECK(logs.capture->records().empty());
+
+    constexpr auto invalid = static_cast<SizePolicy>(255);
+    widget.set_size_policy(invalid, policy);
+    CHECK(widget.horizontal_size_policy() == SizePolicy::Preferred);
+    CHECK(widget.vertical_size_policy() == policy);
+    widget.set_size_policy(policy, invalid);
+    CHECK(widget.horizontal_size_policy() == policy);
+    CHECK(widget.vertical_size_policy() == SizePolicy::Preferred);
+    CHECK(widget.size() == Size{.width = 4, .height = 3});
+
+    auto const records = logs.capture->records();
+    REQUIRE(records.size() == 2);
+    CHECK(records[0].level == LogLevel::Fatal);
+    CHECK(records[1].level == LogLevel::Fatal);
 }
 
 TEST_CASE("Widget screen geometry includes ancestor positions and keeps its dimensions", "[tui][widget][geometry]")

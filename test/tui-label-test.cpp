@@ -10,11 +10,13 @@
 #include <jb/tui/label.hpp>
 #include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
+#include <jb/tui/size_policy.hpp>
 #include <jb/tui/text.hpp>
 #include <jb/tui/widget.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -32,6 +34,7 @@ using jb::tui::Painter;
 using jb::tui::PaintEvent;
 using jb::tui::ScreenBuffer;
 using jb::tui::Size;
+using jb::tui::SizePolicy;
 using jb::tui::TextElideMode;
 using jb::tui::Widget;
 
@@ -41,6 +44,8 @@ TEST_CASE("Label defaults to an empty left-aligned line with right elision", "[t
     CHECK(label.text().empty());
     CHECK(label.alignment().bits() == (AlignLeft | AlignVCenter).bits());
     CHECK(label.text_elide_mode() == TextElideMode::ElideRight);
+    CHECK(label.horizontal_size_policy() == SizePolicy::Preferred);
+    CHECK(label.vertical_size_policy() == SizePolicy::Fixed);
     CHECK(label.size_hint() == Size{.height = 1});
     CHECK(label.minimum_size_hint() == Size{.height = 1});
 }
@@ -124,6 +129,27 @@ TEST_CASE("Virtual size hints measure the full first line independently of geome
     CHECK(widget.size() == base.size());
 }
 
+TEST_CASE("Label hints include each margin once regardless of available content space", "[tui][label]")
+{
+    Label label;
+    label.set_contents_margins(2, 1, 3, 5);
+    CHECK(label.size_hint() == Size{.width = 5, .height = 7});
+    CHECK(label.minimum_size_hint() == label.size_hint());
+
+    label.set_text("界x");
+    CHECK(label.size_hint() == Size{.width = 8, .height = 7});
+    CHECK(label.minimum_size_hint() == Size{.width = 6, .height = 7});
+    label.set_text("\nignored");
+    CHECK(label.size_hint() == Size{.width = 5, .height = 7});
+    CHECK(label.minimum_size_hint() == Size{.width = 6, .height = 7});
+
+    constexpr auto maximum = std::numeric_limits<int>::max();
+    label.set_text("x");
+    label.set_contents_margins(maximum, maximum, 0, 0);
+    CHECK(label.size_hint() == Size{.width = maximum, .height = maximum});
+    CHECK(label.minimum_size_hint() == label.size_hint());
+}
+
 TEST_CASE("Label paints styled whole clusters and elides on the middle row", "[tui][label]")
 {
     Label label{"\x1b[31me\u0301界xy"};
@@ -177,6 +203,33 @@ TEST_CASE("A clipped paint event preserves the label's alignment and elision wid
     CHECK(buffer.cell_at({.x = 2, .y = 2}).text.codepoint == U'4');
     CHECK(buffer.cell_at({.x = 5, .y = 2}).text.codepoint == U'7');
     CHECK(buffer.cell_at({.x = 6, .y = 2}).text.codepoint == U'.');
+}
+
+TEST_CASE("Clipping preserves alignment and elision inside the full label contents", "[tui][label]")
+{
+    Label label{"abc"};
+    label.resize({.width = 10, .height = 5});
+    label.set_contents_margins(2, 1, 2, 1);
+    label.set_alignment(AlignRight | AlignBottom);
+    ScreenBuffer buffer;
+    buffer.clear(label.size(), {.text = {.codepoint = U'.'}});
+    Painter painter{buffer};
+    painter.intersect_clip_rect({.x = 3, .y = 2, .width = 4, .height = 3});
+
+    // The line ends at x=7 on the last content row, outside the visible columns.
+    PaintEvent event{painter, painter.clip_rect()};
+    REQUIRE(jb::core::Application::send_event(&label, event));
+    CHECK(buffer.cell_at({.x = 4, .y = 3}).text.codepoint == U'.');
+    CHECK(buffer.cell_at({.x = 5, .y = 3}).text.codepoint == U'a');
+    CHECK(buffer.cell_at({.x = 6, .y = 3}).text.codepoint == U'b');
+    CHECK(buffer.cell_at({.x = 7, .y = 3}).text.codepoint == U'.');
+    CHECK(buffer.cell_at({.x = 6, .y = 4}).text.codepoint == U'.');
+
+    // The six content columns hold "12345…". The clip reveals only "2345".
+    label.set_text("12345678");
+    REQUIRE(jb::core::Application::send_event(&label, event));
+    CHECK(buffer.cell_at({.x = 3, .y = 3}).text.codepoint == U'2');
+    CHECK(buffer.cell_at({.x = 6, .y = 3}).text.codepoint == U'5');
 }
 
 TEST_CASE("Only sanitized first-line content reaches label cells and renderer output", "[tui][label]")

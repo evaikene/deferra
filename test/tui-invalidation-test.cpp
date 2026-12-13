@@ -11,6 +11,7 @@
 #include <jb/tui/label.hpp>
 #include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
+#include <jb/tui/size_policy.hpp>
 #include <jb/tui/text.hpp>
 #include <jb/tui/widget.hpp>
 
@@ -29,6 +30,7 @@ using jb::tui::PaintEvent;
 using jb::tui::Rect;
 using jb::tui::ScreenBuffer;
 using jb::tui::Size;
+using jb::tui::SizePolicy;
 using jb::tui::TextElideMode;
 using jb::tui::Widget;
 
@@ -144,6 +146,74 @@ TEST_CASE("Label property changes repaint on the next frame without resizing", "
     CHECK(app.row() == U"....ok.");
     CHECK(paints == 4);
     CHECK(label->geometry() == bounds);
+    CHECK_FALSE(app.render_queued());
+}
+
+TEST_CASE("Label tabs use the configured local margin at every size and parent position", "[tui][label][invalidation]")
+{
+    FrameProbe app;
+    Widget     root;
+    root.resize({.width = 16, .height = 1});
+    auto* parent = new Widget{&root};
+    parent->resize({.width = 11, .height = 1});
+    auto* label = new Label{"\tX", parent};
+    label->set_contents_margins(5, 0, 2, 0);
+
+    Size const preferred{.width = 11, .height = 1};
+    label->resize({.width = 1, .height = 1});
+    CHECK(label->size_hint() == preferred);
+    label->resize({.width = 100, .height = 1});
+    CHECK(label->size_hint() == preferred);
+    label->resize(preferred);
+    REQUIRE(label->show());
+    REQUIRE(parent->show());
+    REQUIRE(root.show());
+    app.pump();
+    CHECK(app.row() == U"        X       ");
+
+    // A manually positioned child can draw even in its parent's margin.
+    parent->set_contents_margins(10, 0, 0, 0);
+    parent->move({.x = 3});
+    app.pump();
+    CHECK(label->size_hint() == preferred);
+    CHECK(app.row() == U"           X    ");
+}
+
+TEST_CASE("Margin and policy changes repaint only on effective changes", "[tui][label][invalidation]")
+{
+    FrameProbe app;
+    Label      label{"abcdef"};
+    label.resize({.width = 6, .height = 1});
+    REQUIRE(label.show());
+    app.pump();
+    REQUIRE(app.row() == U"abcdef");
+
+    label.set_contents_margins(1, 0, 1, 0);
+    CHECK(app.pending_damage() == label.rect());
+    CHECK(app.row() == U"abcdef");
+    app.pump();
+    CHECK(app.row() == U" abc… ");
+    CHECK_FALSE(app.render_queued());
+
+    label.set_size_policy(SizePolicy::Preferred, SizePolicy::Expanding);
+    CHECK(app.render_queued());
+    app.pump();
+    CHECK(app.row() == U" abc… ");
+    CHECK_FALSE(app.render_queued());
+
+    jb::test::OperationalLogGuard logs;
+    label.set_contents_margins(label.contents_margins());
+    label.set_contents_margins(1, -2, 1, -3);
+    label.set_size_policy(SizePolicy::Preferred, SizePolicy::Expanding);
+    label.set_size_policy(static_cast<SizePolicy>(255), SizePolicy::Expanding);
+    CHECK(logs.capture->records().size() == 2);
+    CHECK_FALSE(app.pending_damage());
+    CHECK_FALSE(app.render_queued());
+
+    label.set_contents_margins(6, 0, 1, 0);
+    app.pump();
+    CHECK(app.row() == U"      ");
+    CHECK(label.size() == Size{.width = 6, .height = 1});
     CHECK_FALSE(app.render_queued());
 }
 
