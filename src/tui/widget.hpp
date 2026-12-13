@@ -3,6 +3,7 @@
 #include <jb/core/object.hpp>
 #include <jb/core/signal.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/size_policy.hpp>
 
 #include <vector>
 
@@ -62,14 +63,41 @@ public:
     [[nodiscard]] auto width() const -> int;
     [[nodiscard]] auto height() const -> int;
 
-    /// Returns the preferred size, defaulting to {0, 0}. Hints do not change geometry.
+    /// Returns the preferred outer size. Overrides must include the widget's margins once.
+    /// The base hint is the margins alone, saturated at INT_MAX on each axis.
     [[nodiscard]] virtual auto size_hint() const -> Size;
 
-    /// Returns the suggested minimum size, defaulting to {0, 0}. Manual resizing ignores this hint.
+    /// Suggests a minimum outer size with the same margin rules as size_hint().
+    /// Neither hint constrains manual resizing.
     [[nodiscard]] virtual auto minimum_size_hint() const -> Size;
+
+    /// Sets both sizing preferences without constraining manual geometry.
+    /// Each invalid policy logs a fatal error and falls back to Preferred if execution
+    /// continues. A change to the effective pair requests a repaint.
+    void set_size_policy(SizePolicy horizontal, SizePolicy vertical);
+
+    /// Returns the horizontal sizing preference, initially Preferred for a base Widget.
+    [[nodiscard]] auto horizontal_size_policy() const -> SizePolicy;
+
+    /// Returns the vertical sizing preference, initially Preferred for a base Widget.
+    [[nodiscard]] auto vertical_size_policy() const -> SizePolicy;
 
     /// Returns the local rectangle with origin (0, 0).
     [[nodiscard]] auto rect() const -> Rect;
+
+    /// Returns the configured margins, initially zero, even when they exceed the widget size.
+    [[nodiscard]] auto contents_margins() const -> Margins;
+
+    /// Negative margins log one fatal error per call and clamp to zero if execution continues.
+    /// Effective changes request a repaint and leave manual child coordinates and clipping intact.
+    void set_contents_margins(Margins margins);
+
+    /// Sets the four margins in cells with the same rules as set_contents_margins(Margins).
+    void set_contents_margins(int left, int top, int right, int bottom);
+
+    /// Returns rect() inset by the margins in widget-local coordinates. Each axis
+    /// can independently shrink to zero, with its origin bounded by the outer edge.
+    [[nodiscard]] auto contents_rect() const -> Rect;
 
     /// Returns the rectangle in screen coordinates with the widget's own dimensions.
     /// The sum of ancestor offsets and the widget position saturates at the limits of int.

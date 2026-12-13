@@ -9,6 +9,7 @@
 namespace jb::tui {
 
 /// Displays the first line of UTF-8 text using the painter's current style.
+/// The default size policies are Preferred horizontally and Fixed vertically.
 /// Effective property changes request a coalesced repaint. Geometry remains manual.
 class Label : public Widget {
 public:
@@ -35,15 +36,16 @@ public:
     /// Invalid modes log a fatal error and fall back to ElideRight if execution continues.
     void set_text_elide_mode(TextElideMode mode);
 
-    /// Suggests one row and the full display width of the first line.
+    /// Suggests one row and the full first-line width, plus margins. Tabs expand
+    /// from the configured left margin regardless of the assigned width.
     [[nodiscard]] auto size_hint() const -> Size override;
 
-    /// Suggests one row and one column for any nonempty input, even if it displays nothing.
-    /// Empty input needs zero columns.
+    /// Suggests one row plus margins. Before adding margins, empty input needs
+    /// zero columns and any nonempty input needs one, even if it displays nothing.
     [[nodiscard]] auto minimum_size_hint() const -> Size override;
 
 protected:
-    /// Aligns and elides within the full local rectangle, leaving clipping to the painter.
+    /// Aligns and elides within the full contents_rect(), leaving clipping to the painter.
     void paint_event(PaintEvent& event) override;
 };
 
