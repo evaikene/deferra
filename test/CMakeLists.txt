@@ -18,6 +18,10 @@ if(TARGET tui)
     target_link_libraries(tui-application-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-application-test COMMAND tui-application-test)
 
+    add_executable(tui-box-layout-test tui-box-layout-test.cpp)
+    target_link_libraries(tui-box-layout-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-box-layout-test COMMAND tui-box-layout-test)
+
     add_executable(tui-events-test tui-events-test.cpp)
     target_link_libraries(tui-events-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-events-test COMMAND tui-events-test)
