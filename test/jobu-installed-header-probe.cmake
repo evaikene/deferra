@@ -6,8 +6,11 @@ set(JOBU_HEADER_PROBE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/jobu-header-probe")
 set(JOBU_HEADER_PROBE_PREFIX "${JOBU_HEADER_PROBE_DIRECTORY}/prefix")
 set(JOBU_HEADER_PROBE_SOURCES)
 
-# Derived applications must be able to include this support header on its own.
+# Subclasses can include these support headers without any preceding includes.
 set(probe_headers ${JOBU_INSTALL_PUBLIC_HEADERS} core/application_priv.hpp)
+if(TARGET tui)
+    list(APPEND probe_headers tui/tui_object_priv.hpp tui/widget_priv.hpp tui/layout_priv.hpp tui/box_layout_priv.hpp)
+endif()
 foreach(header IN LISTS probe_headers)
     string(REPLACE "/" "_" source_name "${header}")
     set(source "${JOBU_HEADER_PROBE_DIRECTORY}/${source_name}.cpp")
@@ -35,6 +38,26 @@ public:
 };
 ]=])
     list(APPEND JOBU_HEADER_PROBE_SOURCES "${layout_source}")
+
+    set(box_source "${JOBU_HEADER_PROBE_DIRECTORY}/box_layout_subclass.cpp")
+    file(WRITE "${box_source}" [=[
+#include <jb/tui/box_layout.hpp>
+#include <jb/tui/box_layout_priv.hpp>
+
+struct CustomBoxPrivate : jb::tui::priv::BoxLayoutPrivate {
+    CustomBoxPrivate()
+        : BoxLayoutPrivate(jb::tui::Orientation::Vertical)
+    {}
+};
+
+class CustomBox final : public jb::tui::BoxLayout {
+public:
+    CustomBox()
+        : BoxLayout(*new CustomBoxPrivate)
+    {}
+};
+]=])
+    list(APPEND JOBU_HEADER_PROBE_SOURCES "${box_source}")
 
     set(widget_source "${JOBU_HEADER_PROBE_DIRECTORY}/widget_subclass.cpp")
     file(WRITE "${widget_source}" [=[

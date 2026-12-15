@@ -352,9 +352,9 @@ example and supply its endpoint explicitly.
 ### TUI SDK
 
 The experimental `jb::tui` library provides a headless C++20 widget tree with
-geometry, visibility, and cell-based painting. The `JB_BUILD_TUI` CMake option
-defaults to `OFF`. These commands build the library and stage the SDK in a
-private prefix.
+geometry, box layouts, visibility and cell-based painting. The `JB_BUILD_TUI`
+CMake option defaults to `OFF`. These commands build the library and stage the
+SDK in a private prefix.
 
 ```sh
 cmake -S . -B .bld-tui -G Ninja -DCMAKE_BUILD_TYPE=Debug -DJB_BUILD_TUI=ON
@@ -363,7 +363,7 @@ cmake --install .bld-tui --component Development --prefix "$PWD/.bld-tui/sdk"
 ```
 
 A separate consumer can find the staged SDK through `CMAKE_PREFIX_PATH` and
-link `JobU::tui`. Save this as `tui-example/CMakeLists.txt` and either example
+link `JobU::tui`. Save this as `tui-example/CMakeLists.txt` and any one example
 below as `tui-example/main.cpp`.
 
 ```cmake
@@ -374,7 +374,7 @@ add_executable(tui_example main.cpp)
 target_link_libraries(tui_example PRIVATE JobU::tui)
 ```
 
-Build and run from the same directory where you staged the SDK. Both examples
+Build and run from the same directory where you staged the SDK. All three examples
 render frames in memory and exit silently on success. They leave the terminal
 untouched.
 
@@ -383,6 +383,15 @@ cmake -S tui-example -B tui-example/build -DCMAKE_PREFIX_PATH="$PWD/.bld-tui/sdk
 cmake --build tui-example/build
 ./tui-example/build/tui_example
 ```
+
+Construct `jb::tui::Application` first and destroy it last. A Core-only
+application is insufficient. Construct, use and fully destroy every widget
+and layout on the TUI application's thread, including hidden trees, inactive
+layouts and layouts returned by `take_layout()`. Complete deferred deletions
+before application teardown. Root widgets and all layouts require the
+application's event loop to be current at construction. Child widgets inherit
+their parent's loop. Measurement and synchronous resize work before `exec()`
+or any event processing.
 
 #### Updating a label
 
@@ -423,14 +432,213 @@ initially aligned with `AlignLeft | AlignVCenter` and shortened with
 `TextElideMode::ElideRight`. Changes to text, effective alignment or elision
 mode request a deferred repaint. Multiple changes can share a frame.
 
-Both virtual size hints suggest one row for a label. `size_hint()` gives the
-full display width of the first line. `minimum_size_hint()` suggests one column
-for any nonempty input, even if it displays nothing, and zero for empty input.
-Geometry is manual. Changing a hint leaves the assigned rectangle intact.
+A label suggests one row of content. Its preferred width is the full display
+width of the first line. Measurement starts at the configured left margin.
+Tabs advance to the next multiple of eight in widget-local coordinates.
+The label's minimum width is one column for any nonempty input, even if it
+displays nothing, and zero for empty input. Both hints include the margins
+around that content. The manually positioned label above keeps its rectangle
+when the text changes.
 
-The planned Phase 4 layout API will use `Layout` and `BoxLayout` to negotiate
-geometry. When a label's hints change, `update_geometry()` should coalesce
-layout requests while preserving the repaint requested by `set_text()`.
+#### Resizing nested layouts
+
+Give the root its initial size and call `resize()` when the available space
+changes. The application neither sizes the root from its hints nor monitors
+physical terminal resizes.
+
+Here the root stacks a title and a row vertically. The row arranges two labels
+horizontally. At 20 × 7 the labels receive nine and eight columns. Resizing to
+10 × 5 immediately reduces them to four and three. Changing the right label
+to `ready!` gives it one column from the left label on the next task drain.
+Changing it to `busy!!` only repaints.
+
+```cpp
+#include <jb/core/event_loop_types.hpp>
+#include <jb/tui/application.hpp>
+#include <jb/tui/box_layout.hpp>
+#include <jb/tui/geometry.hpp>
+#include <jb/tui/label.hpp>
+#include <jb/tui/widget.hpp>
+
+int main()
+{
+    jb::tui::Application app{0, nullptr};
+    jb::tui::Widget      root;
+    root.resize({.width = 20, .height = 7});
+    root.set_contents_margins(1, 1, 1, 1);
+
+    auto* title = new jb::tui::Label{"Status", &root};
+    auto* row   = new jb::tui::Widget{&root};
+    auto* left  = new jb::tui::Label{"alpha", row};
+    auto* right = new jb::tui::Label{"bravo", row};
+
+    auto* horizontal = new jb::tui::HBoxLayout{row};
+    if (!horizontal->add_widget(left, 1)) {
+        return 1;
+    }
+    horizontal->add_spacing(1);
+    if (!horizontal->add_widget(right, 1) || !row->set_layout(horizontal)) {
+        return 2;
+    }
+
+    auto* vertical = new jb::tui::VBoxLayout{&root};
+    if (!vertical->add_widget(title)) {
+        return 3;
+    }
+    vertical->add_spacing(1);
+    if (!vertical->add_widget(row, 1) || !root.set_layout(vertical)) {
+        return 4;
+    }
+    if (!title->show() || !left->show() || !right->show() || !row->show() || !root.show()) {
+        return 5;
+    }
+
+    auto drain = [&app] {
+        return app.process_events(jb::core::EventFlag::Tasks) != jb::core::ProcessEventsResult::Failed;
+    };
+
+    // The title and row use root coordinates. Both label positions are local to the row.
+    using jb::tui::Rect;
+    if (!drain() || root.contents_rect() != Rect{.x = 1, .y = 1, .width = 18, .height = 5} ||
+        title->geometry() != Rect{.x = 1, .y = 1, .width = 18, .height = 1} ||
+        row->geometry() != Rect{.x = 1, .y = 3, .width = 18, .height = 3} ||
+        left->geometry() != Rect{.width = 9, .height = 1} ||
+        right->geometry() != Rect{.x = 10, .width = 8, .height = 1}) {
+        return 6;
+    }
+
+    auto matches_small_layout = [&](Rect expected_left, Rect expected_right) {
+        return root.contents_rect() == Rect{.x = 1, .y = 1, .width = 8, .height = 3} &&
+               title->geometry() == Rect{.x = 1, .y = 1, .width = 8, .height = 1} &&
+               row->geometry() == Rect{.x = 1, .y = 3, .width = 8, .height = 1} && left->geometry() == expected_left &&
+               right->geometry() == expected_right;
+    };
+
+    // Both layouts finish synchronously. A changed hint waits for the next frame.
+    root.resize({.width = 10, .height = 5});
+    Rect const resized_left{.width = 4, .height = 1};
+    Rect const resized_right{.x = 5, .width = 3, .height = 1};
+    if (!matches_small_layout(resized_left, resized_right)) {
+        return 7;
+    }
+    right->set_text("ready!");
+    if (!matches_small_layout(resized_left, resized_right)) {
+        return 8;
+    }
+
+    auto negotiated = [&] {
+        return matches_small_layout({.width = 3, .height = 1}, {.x = 4, .width = 4, .height = 1});
+    };
+    if (!drain() || !negotiated()) {
+        return 9;
+    }
+
+    // Equal hints leave the allocation intact.
+    right->set_text("busy!!");
+    return drain() && negotiated() ? 0 : 10;
+}
+```
+
+#### Installing and replacing layouts
+
+A widget can own several heap-allocated layouts and activate one at a time.
+Passing the host to a layout constructor establishes ownership only.
+`set_layout()` activates a fully constructed layout and takes ownership if
+it was parentless. An occupied host rejects a different layout. A rejected
+candidate keeps its previous owner.
+
+Layouts borrow widgets. Each active item must be a direct child of the host
+with no other active manager. Installation validates any items added in
+advance. Adding an item neither reparents nor shows it. Nest layouts through
+container widgets such as the row above. Removing an item preserves the
+widget's parent, visibility and geometry.
+
+Use `take_layout()` before installing a replacement. The caller now owns the
+detached layout and must reinstall or destroy it. It retains its borrowed
+items for revalidation on installation. The widgets stay with their parent.
+
+#### How boxes divide space
+
+`set_contents_margins(left, top, right, bottom)` insets the local `rect()` to
+form `contents_rect()`. Each extent can shrink to zero independently. Layouts
+and label text use that inner rectangle. Manual child coordinates and clipping
+still use the outer rectangle.
+
+`size_hint()` and `minimum_size_hint()` describe a widget's outer size.
+A base widget adds its margins to its active layout's hints, starting from
+zero without a layout. A parent box counts each child's margins exactly once.
+A locally hidden item keeps its place and last geometry but contributes no
+size. A hidden container can still measure its locally shown children.
+
+Use `set_size_policy(horizontal, vertical)` to control managed sizing.
+A widget defaults to `Preferred` on both axes. A label defaults to
+`Preferred` horizontally and `Fixed` vertically.
+
+| Policy | Normal lower bound | Growth along the box |
+| --- | --- | --- |
+| `Fixed` | Preferred size | None, even with stretch |
+| `Minimum` | Preferred size | May grow |
+| `Preferred` | Minimum hint | May grow |
+| `Expanding` | Minimum hint | First choice without explicit stretch |
+
+Boxes have no automatic gaps. `add_spacing(cells)` reserves a fixed gap and
+`add_stretch(weight)` adds a flexible spacer with zero intrinsic size. Both
+remain in the box when neighboring widgets hide.
+
+- **Surplus** goes first to growable widgets with positive `add_widget()`
+  stretch and flexible spacers, in proportion to their weights. If there are
+  no eligible weights, `Expanding` widgets share it equally. If those are
+  also absent, all growable widgets share it equally. If none can grow,
+  the trailing space stays empty.
+- **Shortage** first shrinks widgets toward their normal lower bounds in
+  proportion to their shrinkable space. Next the box compresses fixed gaps.
+  If even the lower bounds exceed the available space, it divides the space
+  proportionally among those bounds, including `Fixed` and `Minimum` items.
+  Stretch has no effect on shortages. Earlier entries win equal rounding ties.
+- **Across the box**, fixed items take their preferred extent up to the
+  available space. Others fill the axis. Items start at the top of a
+  horizontal box or the left of a vertical box.
+
+#### When geometry changes
+
+- **Widget resize.** A size-changing `set_geometry()` or `resize()` commits
+  the new bounds, emits `geometry_changed`, then delivers Move and Resize
+  events in that order for the changed components. Handlers can see the new
+  host bounds and the previous child bounds. After callbacks, the widget
+  looks up its current layout, arranges locally shown children and affected
+  resized descendants synchronously, then queues damage. This works even for
+  hidden or unregistered hosts and zero extents. A move alone skips arrangement.
+  A manager can reassign a manually changed child on the next pass.
+- **Direct layout calls.** `Layout::set_geometry(rect)` arranges only the
+  installed layout at the requested rectangle clipped to the host's contents.
+  Resized child containers wait for a later layout pass.
+- **Deferred negotiation.** Call `update_geometry()` when a custom widget's
+  intrinsic requirements change. This invalidates cached hints immediately.
+  Changes to hints, margins, policies or membership coalesce before painting.
+  The pass visits parent layouts before child containers, using their new
+  bounds in the same pass. Hidden or unregistered trees retain work until
+  shown and registered. A changed label requests negotiation if either hint
+  changes. Equal hints, alignment changes and elision changes need only repaint.
+- **Deferred painting.** A stable resize makes geometry available on return.
+  Painting waits for the frame task. If a callback invalidates an allocation
+  in progress, the framework stops stale assignments and defers presentation
+  until a coherent pass completes.
+
+#### Extending a layout
+
+A stateful subclass passes one heap block derived from `priv::LayoutPrivate`
+or `priv::BoxLayoutPrivate` to the corresponding protected constructor. The
+SDK provides these types in `<jb/tui/layout_priv.hpp>` and
+`<jb/tui/box_layout_priv.hpp>`. Initialize the box orientation in the block
+before passing it to `BoxLayout`. The base object owns the block.
+
+For a custom `Layout`, implement `compute_size_hints()` and `arrange()`.
+The public wrappers handle paired hint caching, clipping and reentrancy.
+Measure without changing the tree or pumping events. Snapshot the handles
+from `registered_widgets()`, use `measure_widget()` to skip excluded items
+and stop on an aborted measurement. Plan the assignments before calling
+`apply_widget_geometry()` and stop if it returns false. Call `invalidate()`
+when your own layout inputs change.
 
 #### Measuring and painting text
 
@@ -506,8 +714,9 @@ int main()
 }
 ```
 
-- **Ownership.** Construct the application before its widgets and use them on
-  its thread. A parent owns its heap-allocated children. Use `set_parent()` to
+#### Widget lifetime and events
+
+- **Ownership.** A parent owns its heap-allocated children. Use `set_parent()` to
   move a widget between parents or detach it. The application borrows its main
   widget. Showing an ordinary root registers it and fails if another root is
   registered. Call `hide()` to change visibility and `set_main_widget(nullptr)`
@@ -515,9 +724,7 @@ int main()
 - **Geometry.** `<jb/tui/geometry.hpp>` defines signed terminal-cell `Point`,
   `Size`, `Rect`, and `Margins` values. `geometry()` is parent-relative and
   `rect()` starts at the widget's local origin. `screen_rect()` adds ancestor
-  offsets and saturates the final coordinates at `int` limits. Widget geometry
-  changes emit `geometry_changed` before dispatching Move and Resize events in
-  that order for the components that changed.
+  offsets and saturates the final coordinates at `int` limits.
 - **Visibility.** Widgets start hidden. `visible()` reports the local flag and
   `is_visible_to_root()` checks the entire ancestor chain. `visible_changed`
   reports local changes. Within each effective visibility transition, Show
@@ -528,9 +735,10 @@ int main()
   shown can deliver the child's Show event first. Use `is_visible_to_root()`
   to check the current effective visibility.
 - **Events.** Include `<jb/tui/events.hpp>` to access the notification types
-  from the protected widget handlers. These events are synchronous. Keep the
-  widget alive through geometry callbacks and use `delete_later()` to request
-  destruction from a callback.
+  from the protected widget handlers. Keep the executing widget or layout
+  and its owning ancestors alive until synchronous dispatch returns. A nested
+  event pump can process `delete_later()` while the callback is still running.
+  Schedule deletion only when it will occur after the outer dispatch returns.
 - **Painting.** A `PaintEvent` lends its painter to the widget for the duration
   of `paint_event()`. Draw in widget-local coordinates. The painter clips to
   the widget, its ancestors, and the viewport. For example, `draw_box(rect())`

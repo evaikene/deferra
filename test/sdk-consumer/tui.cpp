@@ -2,14 +2,22 @@
 #include <jb/core/event_loop_types.hpp>
 #include <jb/core/signal.hpp>
 #include <jb/tui/application.hpp>
+#include <jb/tui/box_layout.hpp>
+#include <jb/tui/box_layout_priv.hpp>
 #include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/label.hpp>
+#include <jb/tui/layout.hpp>
+#include <jb/tui/layout_priv.hpp>
 #include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
 #include <jb/tui/text.hpp>
 #include <jb/tui/widget.hpp>
+
+#include <algorithm>
+#include <memory>
+#include <vector>
 
 namespace {
 
@@ -110,6 +118,256 @@ protected:
     }
 };
 
+auto check_nested_boxes(jb::tui::Application& app) -> int
+{
+    jb::tui::Widget root;
+    root.resize({.width = 20, .height = 7});
+    root.set_contents_margins(1, 1, 1, 1);
+
+    auto* title = new jb::tui::Label{"Status", &root};
+    auto* row   = new jb::tui::Widget{&root};
+    auto* left  = new jb::tui::Label{"alpha", row};
+    auto* right = new jb::tui::Label{"bravo", row};
+
+    auto* horizontal = new jb::tui::HBoxLayout{row};
+    if (!horizontal->add_widget(left, 1)) {
+        return 15;
+    }
+    horizontal->add_spacing(1);
+    if (!horizontal->add_widget(right, 1) || !row->set_layout(horizontal)) {
+        return 16;
+    }
+
+    auto* vertical = new jb::tui::VBoxLayout{&root};
+    if (!vertical->add_widget(title)) {
+        return 17;
+    }
+    vertical->add_spacing(1);
+    if (!vertical->add_widget(row, 1) || !root.set_layout(vertical)) {
+        return 18;
+    }
+    if (!title->show() || !left->show() || !right->show() || !row->show() || !root.show()) {
+        return 19;
+    }
+
+    auto drain = [&app] {
+        return app.process_events(jb::core::EventFlag::Tasks) != jb::core::ProcessEventsResult::Failed;
+    };
+
+    // The title and row use root coordinates. Both label positions are local to the row.
+    using jb::tui::Rect;
+    if (!drain() || root.contents_rect() != Rect{.x = 1, .y = 1, .width = 18, .height = 5} ||
+        title->geometry() != Rect{.x = 1, .y = 1, .width = 18, .height = 1} ||
+        row->geometry() != Rect{.x = 1, .y = 3, .width = 18, .height = 3} ||
+        left->geometry() != Rect{.width = 9, .height = 1} ||
+        right->geometry() != Rect{.x = 10, .width = 8, .height = 1}) {
+        return 20;
+    }
+
+    auto matches_small_layout = [&](Rect expected_left, Rect expected_right) {
+        return root.contents_rect() == Rect{.x = 1, .y = 1, .width = 8, .height = 3} &&
+               title->geometry() == Rect{.x = 1, .y = 1, .width = 8, .height = 1} &&
+               row->geometry() == Rect{.x = 1, .y = 3, .width = 8, .height = 1} && left->geometry() == expected_left &&
+               right->geometry() == expected_right;
+    };
+
+    // Both layouts finish synchronously. A changed hint waits for the next frame.
+    root.resize({.width = 10, .height = 5});
+    Rect const resized_left{.width = 4, .height = 1};
+    Rect const resized_right{.x = 5, .width = 3, .height = 1};
+    if (!matches_small_layout(resized_left, resized_right)) {
+        return 21;
+    }
+    right->set_text("ready!");
+    if (!matches_small_layout(resized_left, resized_right)) {
+        return 22;
+    }
+
+    auto negotiated = [&] {
+        return matches_small_layout({.width = 3, .height = 1}, {.x = 4, .width = 4, .height = 1});
+    };
+    if (!drain() || !negotiated()) {
+        return 23;
+    }
+    right->set_text("busy!!");
+    return drain() && negotiated() ? 0 : 24;
+}
+
+struct OverlayPrivate final : jb::tui::priv::LayoutPrivate {
+    explicit OverlayPrivate(int& destroyed)
+        : destructions(destroyed)
+    {}
+
+    ~OverlayPrivate() override { ++destructions; }
+
+    int& destructions;
+    int  measurements = 0;
+};
+
+// Each shown child fills the same rectangle. The largest requirement on each
+// axis determines the overlay's hints, regardless of how many items overlap.
+class Overlay final : public jb::tui::Layout {
+public:
+    Overlay(int& destroyed, jb::tui::Widget* parent)
+        : Layout(*new OverlayPrivate{destroyed}, parent)
+    {}
+
+    auto add(jb::tui::Widget* item) -> bool { return register_widget(item) != nullptr; }
+
+    auto measurements() const -> int { return d_ptr<OverlayPrivate>()->measurements; }
+
+    auto remove(jb::tui::Widget* item) -> bool
+    {
+        for (auto const& entry : registered_widgets()) {
+            if (registered_widget(entry) == item) {
+                unregister_widget(entry);
+                return true;
+            }
+        }
+        return false;
+    }
+
+protected:
+    auto compute_size_hints() const -> jb::tui::LayoutSizeHints override
+    {
+        ++d_ptr<OverlayPrivate>()->measurements;
+        jb::tui::LayoutSizeHints hints;
+        for (auto const& entry : registered_widgets()) {
+            auto const measurement = measure_widget(entry);
+            if (measurement.status == WidgetMeasureStatus::Aborted) {
+                return {};
+            }
+            if (measurement.status == WidgetMeasureStatus::Excluded) {
+                continue;
+            }
+
+            auto const& metrics    = measurement.metrics;
+            hints.preferred.width  = std::max(hints.preferred.width, metrics.preferred.width);
+            hints.preferred.height = std::max(hints.preferred.height, metrics.preferred.height);
+            hints.minimum.width    = std::max(hints.minimum.width, metrics.minimum.width);
+            hints.minimum.height   = std::max(hints.minimum.height, metrics.minimum.height);
+        }
+        return hints;
+    }
+
+    void arrange(jb::tui::Rect target) override
+    {
+        // Finish measurement before any assignment can invoke a geometry callback.
+        std::vector<WidgetRegistration> participants;
+        for (auto const& entry : registered_widgets()) {
+            auto const measurement = measure_widget(entry);
+            if (measurement.status == WidgetMeasureStatus::Aborted) {
+                return;
+            }
+            if (measurement.status == WidgetMeasureStatus::Measured) {
+                participants.push_back(entry);
+            }
+        }
+
+        for (auto const& entry : participants) {
+            if (!apply_widget_geometry(entry, target)) {
+                return;
+            }
+        }
+    }
+};
+
+struct ColumnPrivate final : jb::tui::priv::BoxLayoutPrivate {
+    explicit ColumnPrivate(int& destroyed)
+        : BoxLayoutPrivate(jb::tui::Orientation::Vertical)
+        , destructions(destroyed)
+    {}
+
+    ~ColumnPrivate() override { ++destructions; }
+
+    int& destructions;
+};
+
+class Column final : public jb::tui::BoxLayout {
+public:
+    Column(int& destroyed, jb::tui::Widget* parent)
+        : BoxLayout(*new ColumnPrivate{destroyed}, parent)
+    {}
+};
+
+auto reinstall(jb::tui::Widget& host, jb::tui::Layout* layout) -> bool
+{
+    // The caller owns the detached layout until installation succeeds.
+    std::unique_ptr<jb::tui::Layout> taken{host.take_layout()};
+    if (!taken || taken.get() != layout || host.layout() || taken->widget() || taken->parent_widget()) {
+        return false;
+    }
+    if (!host.set_layout(taken.get())) {
+        return false;
+    }
+    auto* installed = taken.release();
+    return host.layout() == installed && installed->widget() == &host;
+}
+
+auto check_overlay() -> bool
+{
+    int destructions = 0;
+    {
+        jb::tui::Widget host;
+        auto*           hidden  = new jb::tui::Label{"excluded", &host};
+        auto*           label   = new jb::tui::Label{"ready", &host};
+        auto*           overlay = new Overlay{destructions, &host};
+        if (overlay->widget() || !overlay->add(hidden) || !overlay->add(label) || !label->show() ||
+            !host.set_layout(overlay)) {
+            return false;
+        }
+
+        if (overlay->size_hint() != jb::tui::Size{.width = 5, .height = 1} ||
+            overlay->minimum_size_hint() != jb::tui::Size{.width = 1, .height = 1} || overlay->measurements() != 1) {
+            return false;
+        }
+
+        host.resize({.width = 9, .height = 2});
+        if (label->geometry() != host.rect() || hidden->geometry() != jb::tui::Rect{} || !reinstall(host, overlay)) {
+            return false;
+        }
+        overlay->set_geometry({.x = 1, .width = 6, .height = 1});
+        if (label->geometry() != jb::tui::Rect{.x = 1, .width = 6, .height = 1} || !overlay->remove(label) ||
+            overlay->size_hint() != jb::tui::Size{} || label->parent_widget() != &host) {
+            return false;
+        }
+    }
+    return destructions == 1;
+}
+
+auto check_column() -> bool
+{
+    int destructions = 0;
+    {
+        jb::tui::Widget host;
+        auto*           top    = new jb::tui::Label{"top", &host};
+        auto*           bottom = new jb::tui::Label{"last", &host};
+        auto*           column = new Column{destructions, &host};
+        if (!top->show() || !bottom->show() || !column->add_widget(top) || !column->add_widget(bottom) ||
+            !host.set_layout(column)) {
+            return false;
+        }
+
+        if (column->orientation() != jb::tui::Orientation::Vertical ||
+            column->size_hint() != jb::tui::Size{.width = 4, .height = 2} ||
+            column->minimum_size_hint() != jb::tui::Size{.width = 1, .height = 2} || !reinstall(host, column)) {
+            return false;
+        }
+
+        host.resize({.width = 7, .height = 3});
+        if (top->geometry() != jb::tui::Rect{.width = 7, .height = 1} ||
+            bottom->geometry() != jb::tui::Rect{.y = 1, .width = 7, .height = 1} || !column->remove_widget(top)) {
+            return false;
+        }
+        column->set_geometry(host.contents_rect());
+        if (column->count() != 1 || bottom->geometry() != jb::tui::Rect{.width = 7, .height = 1} ||
+            top->parent_widget() != &host) {
+            return false;
+        }
+    }
+    return destructions == 1;
+}
+
 } // namespace
 
 int main()
@@ -200,5 +458,18 @@ int main()
     }
 
     // The root owns both children. The application only borrows the root.
-    return child_destroyed && label_destroyed && app.main_widget() == nullptr ? 0 : 4;
+    if (!child_destroyed || !label_destroyed || app.main_widget() != nullptr) {
+        return 4;
+    }
+
+    if (int const result = check_nested_boxes(app); result != 0) {
+        return result;
+    }
+    if (app.main_widget() != nullptr) {
+        return 25;
+    }
+    if (!check_overlay()) {
+        return 26;
+    }
+    return check_column() ? 0 : 27;
 }
