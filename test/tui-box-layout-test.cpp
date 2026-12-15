@@ -3,10 +3,10 @@
 
 #include <jb/tui/application.hpp>
 #include <jb/tui/box_layout.hpp>
-#include <jb/tui/box_layout_priv.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/label.hpp>
 #include <jb/tui/layout.hpp>
+#include <jb/tui/layout_priv.hpp>
 #include <jb/tui/size_policy.hpp>
 #include <jb/tui/widget.hpp>
 #include <jb/tui/widget_priv.hpp>
@@ -19,6 +19,7 @@
 #include <memory>
 #include <vector>
 
+using jb::test::CountingBox;
 using jb::test::OperationalLogGuard;
 using jb::tui::Application;
 using jb::tui::BoxLayout;
@@ -52,34 +53,6 @@ public:
     auto size_hint() const -> Size override { return d_ptr<HintWidgetPrivate>()->hints.preferred; }
 
     auto minimum_size_hint() const -> Size override { return d_ptr<HintWidgetPrivate>()->hints.minimum; }
-};
-
-struct CountingBoxPrivate : jb::tui::priv::BoxLayoutPrivate {
-    using BoxLayoutPrivate::BoxLayoutPrivate;
-    int pairs        = 0;
-    int arrangements = 0;
-};
-
-class CountingBox final : public BoxLayout {
-public:
-    CountingBox(Orientation direction, Widget* parent)
-        : BoxLayout(*new CountingBoxPrivate{direction}, parent)
-    {}
-
-    auto counts() const -> CountingBoxPrivate const& { return *d_ptr<CountingBoxPrivate>(); }
-
-protected:
-    auto compute_size_hints() const -> LayoutSizeHints override
-    {
-        ++d_ptr<CountingBoxPrivate>()->pairs;
-        return BoxLayout::compute_size_hints();
-    }
-
-    void arrange(Rect rect) override
-    {
-        ++d_ptr<CountingBoxPrivate>()->arrangements;
-        BoxLayout::arrange(rect);
-    }
 };
 
 // Express the same expected cells along either main axis.
@@ -324,8 +297,8 @@ TEST_CASE("Box mutation normalizes invalid inputs and leaves clean targets alone
     CHECK(box->count() == 0);
     CHECK(host.minimum_size_hint() == Size{});
     box->set_geometry(host.contents_rect());
-    CHECK(box->counts().pairs == 1);
-    CHECK(box->counts().arrangements == 1);
+    CHECK(box->probe().pairs == 1);
+    CHECK(box->probe().arrangements == 1);
 
     box->add_stretch(0);
     CHECK(host.size_hint() == Size{});
@@ -434,6 +407,51 @@ TEST_CASE("Box indices track live registrations across removal, reparenting and 
     REQUIRE(box->add_widget(second));
 }
 
+TEST_CASE("Deleting a managed container releases both private blocks and reallocates its cells", "[tui][box-layout]")
+{
+    struct ContainerPrivate final : jb::tui::priv::WidgetPrivate {
+        explicit ContainerPrivate(int& count)
+            : destructions(count)
+        {}
+
+        ~ContainerPrivate() override { ++destructions; }
+
+        int& destructions;
+    };
+
+    class Container final : public Widget {
+    public:
+        Container(Widget* parent, int& destructions)
+            : Widget(*new ContainerPrivate{destructions}, parent)
+        {}
+    };
+
+    Application app{0, nullptr};
+    int         containers = 0;
+    int         layouts    = 0;
+    Widget      root;
+    auto*       box             = new HBoxLayout{&root};
+    auto*       container       = new Container{&root, containers};
+    auto*       inner           = new jb::test::ProbeLayout{container};
+    inner->probe().destructions = &layouts;
+    REQUIRE(container->set_layout(inner));
+    auto* survivor = new Widget{&root};
+    REQUIRE(box->add_widget(container));
+    REQUIRE(box->add_widget(survivor));
+    REQUIRE(root.set_layout(box));
+    REQUIRE(container->show());
+    REQUIRE(survivor->show());
+    root.resize({.width = 8, .height = 1});
+    REQUIRE(survivor->width() == 4);
+
+    delete container;
+    CHECK(containers == 1);
+    CHECK(layouts == 1);
+    CHECK(box->count() == 1);
+    box->set_geometry(root.contents_rect());
+    CHECK(survivor->geometry() == root.rect());
+}
+
 TEST_CASE("Dormant boxes release expired registrations during pruning", "[tui][box-layout]")
 {
     Application app{0, nullptr};
@@ -444,27 +462,27 @@ TEST_CASE("Dormant boxes release expired registrations during pruning", "[tui][b
     {
         Widget staged;
         REQUIRE(box.add_widget(&staged));
-        registration = box.counts().registrations.back();
+        registration = box.probe().registrations.back();
     }
 
     SECTION("Counting releases only expired entries without invalidating the box")
     {
         Widget survivor;
         REQUIRE(box.add_widget(&survivor));
-        auto const revision = box.counts().requirements;
+        auto const revision = box.probe().requirements;
         CHECK(box.count() == 1);
         CHECK(registration.expired());
-        CHECK(box.counts().registrations.size() == 1);
-        CHECK(box.counts().requirements == revision);
+        CHECK(box.probe().registrations.size() == 1);
+        CHECK(box.probe().requirements == revision);
         REQUIRE(box.remove_widget(&survivor));
     }
     SECTION("Clearing an otherwise empty box releases the last expired entry")
     {
-        auto const revision = box.counts().requirements;
+        auto const revision = box.probe().requirements;
         box.clear();
         CHECK(registration.expired());
         CHECK(box.count() == 0);
-        CHECK(box.counts().requirements == revision);
+        CHECK(box.probe().requirements == revision);
     }
 }
 
@@ -630,8 +648,8 @@ TEST_CASE("Nested boxes measure a single pair per revision with linear public hi
         CHECK(root.size_hint() == Size{.width = revision, .height = 0});
 
         for (auto const* box : boxes) {
-            CHECK(box->counts().pairs == revision);
-            CHECK(box->counts().arrangements == revision);
+            CHECK(box->probe().pairs == revision);
+            CHECK(box->probe().arrangements == revision);
         }
         int queries = 0;
         for (auto const* child : children) {

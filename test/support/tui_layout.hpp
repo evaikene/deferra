@@ -1,5 +1,7 @@
 #pragma once
 
+#include <jb/tui/box_layout.hpp>
+#include <jb/tui/box_layout_priv.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/layout.hpp>
 #include <jb/tui/layout_priv.hpp>
@@ -107,6 +109,50 @@ protected:
             rect.x     += target.width;
             rect.width -= target.width;
         }
+        if (state.after_arrange) {
+            state.after_arrange();
+        }
+    }
+};
+
+struct CountingBoxPrivate : tui::priv::BoxLayoutPrivate {
+    using BoxLayoutPrivate::BoxLayoutPrivate;
+    int                   pairs        = 0;
+    int                   arrangements = 0;
+    std::function<void()> before_measure;
+    std::function<void()> before_arrange;
+    std::function<void()> after_arrange;
+};
+
+// Exercise the same callback boundaries as ProbeLayout while leaving
+// measurement, item snapshots and allocation to the production box.
+class CountingBox final : public tui::BoxLayout {
+public:
+    CountingBox(tui::Orientation direction, tui::Widget* parent)
+        : BoxLayout(*new CountingBoxPrivate{direction}, parent)
+    {}
+
+    auto probe() const -> CountingBoxPrivate& { return *d_ptr<CountingBoxPrivate>(); }
+
+protected:
+    auto compute_size_hints() const -> tui::LayoutSizeHints override
+    {
+        auto& state = probe();
+        ++state.pairs;
+        if (state.before_measure) {
+            state.before_measure();
+        }
+        return BoxLayout::compute_size_hints();
+    }
+
+    void arrange(tui::Rect rect) override
+    {
+        auto& state = probe();
+        ++state.arrangements;
+        if (state.before_arrange) {
+            state.before_arrange();
+        }
+        BoxLayout::arrange(rect);
         if (state.after_arrange) {
             state.after_arrange();
         }
