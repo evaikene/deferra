@@ -140,8 +140,9 @@ public:
     /// rectangle emits nothing. Negative dimensions log a fatal error and clamp to zero.
     ///
     /// After resize notifications, the current layout arranges locally shown children
-    /// and resized descendants synchronously, before damage is queued. A move alone
-    /// skips arrangement. A parent layout may later reassign manual geometry.
+    /// and resized descendants synchronously, before damage is queued. This includes
+    /// hidden or unregistered hosts and zero extents. A move alone skips arrangement.
+    /// A parent layout may later reassign manual geometry.
     /// Direct callbacks can initiate another update. Each notification carries the
     /// geometry change that produced it. Keep the widget alive through synchronous
     /// delivery, along with its owners and application. A nested pump can run
@@ -223,8 +224,8 @@ protected:
     virtual auto hide_event(HideEvent& event) -> void;
 
     /// Paint this widget in its local coordinates. The framework paints children afterward
-    /// regardless of acceptance. Keep the widget alive during delivery; use delete_later()
-    /// to request destruction from the callback.
+    /// regardless of acceptance. Keep the widget and its owners alive through delivery.
+    /// A nested event pump can process delete_later() before the callback returns.
     virtual auto paint_event(PaintEvent& event) -> void;
 
 private:
