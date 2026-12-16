@@ -702,6 +702,23 @@ void Widget::update(Rect local_rect)
 
 auto Widget::event(jb::core::Event& event) -> bool
 {
+    // Validate the payload even when visibility prevents delivery. Suppressed
+    // input is still recognized, while a mismatched event is not.
+    auto const dispatch_input = [this, &event]<typename Input>(void (Widget::*handler)(Input&)) {
+        auto* input = dynamic_cast<Input*>(&event);
+        if (!input) {
+            return false;
+        }
+
+        if (!visible()) {
+            input->ignore();
+            return true;
+        }
+
+        (this->*handler)(*input);
+        return true;
+    };
+
     // A numeric event ID alone does not establish the event's payload type.
     switch (event.type()) {
         case EventTypes::Move:
@@ -734,6 +751,34 @@ auto Widget::event(jb::core::Event& event) -> bool
                 return true;
             }
             break;
+        case EventTypes::EnabledChange:
+            if (auto* notification = dynamic_cast<EnabledChangeEvent*>(&event)) {
+                enabled_change_event(*notification);
+                return true;
+            }
+            break;
+        case EventTypes::FocusIn:
+            if (auto* notification = dynamic_cast<FocusInEvent*>(&event)) {
+                focus_in_event(*notification);
+                return true;
+            }
+            break;
+        case EventTypes::FocusOut:
+            if (auto* notification = dynamic_cast<FocusOutEvent*>(&event)) {
+                focus_out_event(*notification);
+                return true;
+            }
+            break;
+        case EventTypes::KeyPress:
+            return dispatch_input(&Widget::key_press_event);
+        case EventTypes::KeyRelease:
+            return dispatch_input(&Widget::key_release_event);
+        case EventTypes::MousePress:
+            return dispatch_input(&Widget::mouse_press_event);
+        case EventTypes::MouseRelease:
+            return dispatch_input(&Widget::mouse_release_event);
+        case EventTypes::MouseMove:
+            return dispatch_input(&Widget::mouse_move_event);
         default:
             break;
     }
@@ -754,6 +799,30 @@ auto Widget::hide_event(HideEvent& /* event */) -> void
 {}
 
 auto Widget::paint_event(PaintEvent& /* event */) -> void
+{}
+
+auto Widget::enabled_change_event(EnabledChangeEvent& /* event */) -> void
+{}
+
+auto Widget::focus_in_event(FocusInEvent& /* event */) -> void
+{}
+
+auto Widget::focus_out_event(FocusOutEvent& /* event */) -> void
+{}
+
+auto Widget::key_press_event(KeyEvent& /* event */) -> void
+{}
+
+auto Widget::key_release_event(KeyEvent& /* event */) -> void
+{}
+
+auto Widget::mouse_press_event(MouseEvent& /* event */) -> void
+{}
+
+auto Widget::mouse_release_event(MouseEvent& /* event */) -> void
+{}
+
+auto Widget::mouse_move_event(MouseEvent& /* event */) -> void
 {}
 
 } // namespace jb::tui

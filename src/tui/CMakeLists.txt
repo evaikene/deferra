@@ -3,5 +3,5 @@ target_compile_features(tui PUBLIC cxx_std_20)
 target_link_libraries(tui PUBLIC core)
 
 jobu_install_library(tui tui COMPONENT Tui HEADERS
-    application.hpp box_layout.hpp cell.hpp events.hpp geometry.hpp label.hpp layout.hpp painter.hpp screen_buffer.hpp size_policy.hpp text.hpp widget.hpp
+    application.hpp box_layout.hpp cell.hpp events.hpp geometry.hpp input.hpp label.hpp layout.hpp painter.hpp screen_buffer.hpp size_policy.hpp text.hpp widget.hpp
     SUPPORT_HEADERS box_layout_priv.hpp layout_priv.hpp tui_object_priv.hpp widget_priv.hpp)
