@@ -193,6 +193,34 @@ TEST_CASE("Label paints styled whole clusters and elides on the middle row", "[t
     CHECK(buffer.cell_at({.y = 2}).text.codepoint == U' ');
 }
 
+TEST_CASE("A disabled label adds Dim only to its own drawing", "[tui][label]")
+{
+    jb::tui::Application app{0, nullptr};
+    Label                label{"ab"};
+    label.resize(label.size_hint());
+    ScreenBuffer buffer;
+    buffer.clear(label.size(), {});
+    Painter         painter{buffer};
+    CellStyle const style{
+        .foreground = {.kind = jb::tui::ColorKind::Indexed, .index = 3},
+        .attributes = jb::tui::TextAttribute::Bold
+    };
+    painter.set_style(style);
+    auto dimmed = style;
+    dimmed.attributes.set(jb::tui::TextAttribute::Dim);
+
+    PaintEvent event{painter, label.rect()};
+    label.set_enabled(false);
+    REQUIRE(jb::core::Application::send_event(&label, event));
+    CHECK(buffer.cell_at({}).style == dimmed);
+    CHECK(painter.style() == style);
+
+    label.set_enabled(true);
+    REQUIRE(jb::core::Application::send_event(&label, event));
+    CHECK(buffer.cell_at({}).style == style);
+    CHECK(painter.style() == style);
+}
+
 TEST_CASE("A clipped paint event preserves the label's alignment and elision width", "[tui][label]")
 {
     jb::tui::Application app{0, nullptr};

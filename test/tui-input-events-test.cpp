@@ -12,6 +12,7 @@
 #include <jb/tui/widget.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <array>
 #include <string>
@@ -172,6 +173,69 @@ TEST_CASE("Hidden widgets receive typed state notifications but suppress direct 
         CHECK_FALSE(event->accepted());
     }
     CHECK(calls == 3);
+}
+
+TEST_CASE("Direct input is ignored during local or inherited disablement", "[tui][input]")
+{
+    jb::tui::Application app{0, nullptr};
+    Widget               root;
+    auto*                child = new RecordingWidget{&root};
+    REQUIRE(child->show());
+    REQUIRE(root.show());
+
+    bool const inherited = GENERATE(false, true);
+    CAPTURE(inherited);
+    auto* target = inherited ? &root : child;
+
+    int notifications = 0;
+    int inputs        = 0;
+    child->received.connect(child, [&](Event::Type type, Event*) {
+        if (type == EventTypes::EnabledChange || type == EventTypes::FocusOut) {
+            ++notifications;
+        }
+        else {
+            ++inputs;
+        }
+    });
+
+    target->set_enabled(false);
+    CHECK(child->is_enabled() == inherited);
+    FocusOutEvent lost{FocusReason::Disabled};
+    CHECK(Application::send_event(child, lost));
+    CHECK(notifications == 2);
+
+    InputEvents input;
+    for (auto* event : input.all()) {
+        event->accept();
+        CHECK(Application::send_event(child, *event));
+        CHECK_FALSE(event->accepted());
+        Event forged{event->type()};
+        CHECK_FALSE(Application::send_event(child, forged));
+    }
+    CHECK(inputs == 0);
+
+    target->set_enabled(true);
+    CHECK(notifications == 3);
+    for (auto* event : input.all()) {
+        CHECK(Application::send_event(child, *event));
+    }
+    CHECK(inputs == 5);
+}
+
+TEST_CASE("A dying ancestor blocks direct input without changing the enabled flags", "[tui][input]")
+{
+    jb::tui::Application app{0, nullptr};
+    auto*                owner = new Widget;
+    auto*                child = new RecordingWidget{owner};
+    REQUIRE(child->show());
+    child->received.connect(child, [](Event::Type, Event*) { FAIL("Input during teardown"); });
+    owner->destroyed.connect(child, [child] {
+        CHECK(child->is_enabled_to_root());
+        InputEvents input;
+        CHECK(Application::send_event(child, input.press));
+        CHECK_FALSE(input.press.accepted());
+    });
+    delete owner;
 }
 
 TEST_CASE("Direct Core input reaches just the named widget regardless of acceptance", "[tui][input]")

@@ -9,6 +9,7 @@
 namespace jb::tui {
 
 /// Displays the first line of UTF-8 text using the painter's current style.
+/// When effectively disabled, adds Dim for this draw and restores the painter's style.
 /// The default size policies are Preferred horizontally and Fixed vertically.
 /// Effective property changes request a coalesced repaint.
 class Label : public Widget {
