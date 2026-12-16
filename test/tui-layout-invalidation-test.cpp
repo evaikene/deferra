@@ -15,7 +15,9 @@
 #include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/input.hpp>
 #include <jb/tui/label.hpp>
+#include <jb/tui/painter.hpp>
 #include <jb/tui/screen_buffer.hpp>
 #include <jb/tui/size_policy.hpp>
 #include <jb/tui/widget.hpp>
@@ -205,6 +207,23 @@ public:
     void paint_event(jb::tui::PaintEvent& /*event*/) override { emit(painted); }
 };
 
+class FocusLabel final : public Label {
+public:
+    using Label::Label;
+
+    void paint_event(jb::tui::PaintEvent& event) override
+    {
+        auto&                      painter = event.painter();
+        jb::tui::PainterStateGuard guard{painter};
+        if (has_focus()) {
+            auto style = painter.style();
+            style.attributes.set(jb::tui::TextAttribute::Inverse);
+            painter.set_style(style);
+        }
+        Label::paint_event(event);
+    }
+};
+
 class ResizeLabel final : public Label {
 public:
     using Label::Label;
@@ -233,6 +252,51 @@ struct Row {
 };
 
 } // namespace
+
+TEST_CASE("Focus damage survives interrupted notification and coalesces without layout", "[tui][layout][focus]")
+{
+    RecordingOutput output;
+    FrameProbe      app;
+    app.use_output(output);
+    Widget root;
+    root.resize({.width = 6, .height = 1});
+    auto* first  = new FocusLabel{"ab", &root};
+    auto* last   = new FocusLabel{"xyz", &root};
+    auto* layout = install<CountingBox>(root, *first, last);
+    first->set_focus_policy(jb::tui::FocusPolicy::TabFocus);
+    last->set_focus_policy(jb::tui::FocusPolicy::TabFocus);
+    REQUIRE(root.show());
+    app.pump();
+
+    auto const pairs        = layout->probe().pairs;
+    auto const arrangements = layout->probe().arrangements;
+    auto       focused      = [&](int x) {
+        return app.frame().cell_at({.x = x}).style.attributes.test(jb::tui::TextAttribute::Inverse);
+    };
+    REQUIRE(first->set_focus());
+    REQUIRE(last->set_focus());
+    CHECK_FALSE(app.layout_requested());
+    CHECK(output.writes.size() == 1);
+    app.pump();
+    CHECK(output.writes.size() == 2);
+    CHECK_FALSE(focused(0));
+    CHECK(focused(2));
+    REQUIRE(last->set_focus());
+    CHECK_FALSE(app.queued());
+
+    auto connection = app.focus_changed.connect(&root, [] { throw std::runtime_error{"interrupted"}; });
+    CHECK_THROWS_AS(first->set_focus(), std::runtime_error);
+    connection.disconnect();
+    CHECK(first->has_focus());
+    CHECK(app.queued());
+    CHECK_FALSE(app.layout_requested());
+    app.pump();
+    CHECK(output.writes.size() == 3);
+    CHECK(focused(0));
+    CHECK_FALSE(focused(2));
+    CHECK(layout->probe().pairs == pairs);
+    CHECK(layout->probe().arrangements == arrangements);
+}
 
 TEST_CASE("Enabled changes repaint labels in place without measuring or arranging", "[tui][layout][enabled]")
 {

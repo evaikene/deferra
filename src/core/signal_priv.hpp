@@ -47,13 +47,17 @@ auto Signal<Args...>::connect(Receiver* receiver, Slot&& slot, ConnectionType ty
         conn->slot = std::forward<Slot>(slot);
     }
 
+    // Register before publishing. A concurrent emission must only see a
+    // receiver connection that retirement can already deactivate.
+    receiver->register_connection(conn);
+    if (!conn->active.load(std::memory_order_acquire)) {
+        return {};
+    }
+
     {
         std::lock_guard<std::mutex> lock{_mx};
         _connections.push_back(conn);
     }
-
-    // let the receiver track this connection so it can deactivate on death
-    receiver->register_connection(conn);
 
     return Connection{conn};
 }

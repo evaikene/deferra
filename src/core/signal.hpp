@@ -96,7 +96,7 @@ public:
     /// @param[in] receiver Receiver object derived from Object
     /// @param[in] slot Any callable compatible with invocation as `void(Args const&...)`
     /// @param[in] type Connection type (default: Auto)
-    /// @return A connection handle; keep it to disconnect later
+    /// @return A handle for later disconnection, or an invalid handle if the receiver has retired during destruction.
     ///
     /// The slot type is checked at compile time against borrowed, immutable
     /// `Args const&...` arguments. A compatible value-taking slot remains valid
@@ -139,7 +139,7 @@ public:
     /// Returns the number of connections
     auto count() const -> std::size_t
     {
-        std::lock_guard lock(_mx);
+        std::scoped_lock lock{_mx};
         return _connections.size();
     }
 

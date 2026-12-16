@@ -14,6 +14,7 @@
 #include <jb/core/object_priv.hpp>
 #include <jb/core/scope_exit.hpp>
 #include <jb/tui/events.hpp>
+#include <jb/tui/input.hpp>
 #include <jb/tui/size_policy.hpp>
 
 #include <algorithm>
@@ -30,15 +31,6 @@ auto clamp_screen_coordinate(std::int64_t position) -> int
     constexpr std::int64_t minimum = std::numeric_limits<int>::min();
     constexpr std::int64_t maximum = std::numeric_limits<int>::max();
     return static_cast<int>(std::clamp(position, minimum, maximum));
-}
-
-auto live_widget_child(Widget const& parent, jb::core::Object* owned_child) -> Widget*
-{
-    auto* child = dynamic_cast<Widget*>(owned_child);
-    if (child && child->parent_widget() == &parent) {
-        return child;
-    }
-    return nullptr;
 }
 
 } // namespace
@@ -75,7 +67,7 @@ public:
         : _property(property)
         , _value(effective_value(widget))
     {
-        if (_value == previous) {
+        if (_value == previous || !widget.d_ptr<priv::WidgetPrivate>()->lifetime->alive.load()) {
             return;
         }
 
@@ -133,6 +125,10 @@ private:
 
     auto pending_recipient(Widget& widget) const -> priv::StateRecipient*
     {
+        // A retired ancestor may still own live children during their callbacks.
+        if (!widget.d_ptr<priv::WidgetPrivate>()->lifetime->alive.load()) {
+            return nullptr;
+        }
         auto* recipient = pending_slot(widget);
         if (recipient && recipient->snapshot_begin == _recipients.data()) {
             return recipient;
@@ -154,7 +150,7 @@ private:
     auto first_pending_descendant(Widget& widget) const -> priv::StateRecipient*
     {
         for (auto* child : widget.children()) {
-            if (auto* widget_child = live_widget_child(widget, child)) {
+            if (auto* widget_child = widget.live_widget_child(child)) {
                 if (auto* recipient = first_pending_descendant(*widget_child)) {
                     return recipient;
                 }
@@ -197,7 +193,7 @@ private:
         // A locally false flag masks this transition for the entire branch.
         // Visibility never filters enabled changes, even for hidden subtrees.
         for (auto* child : widget.children()) {
-            auto* candidate = live_widget_child(widget, child);
+            auto* candidate = widget.live_widget_child(child);
             if (candidate && (_property == Property::Visibility ? candidate->visible() : candidate->is_enabled())) {
                 collect(*candidate);
             }
@@ -227,11 +223,23 @@ Widget::~Widget()
     data->check_application_thread();
     auto const previous = displayed_region(rect());
 
+    // The full typed ancestry is still available here. Reject refocus before
+    // notifying observers, including for children Core has yet to claim.
+    data->tearing_down           = true;
+    auto*      app               = Application::instance();
+    bool const notify_focus_loss = app->forget_dying_subtree(*this);
+
     // Unlink both roles before Core can notify observers or claim the children.
-    data->tearing_down = true;
     remove_membership();
     if (data->layout) {
         data->layout->detach();
+    }
+
+    // Layout unlinking needs the live token. Retire it before observers can
+    // call back into the already destroyed derived part of this widget.
+    if (notify_focus_loss) {
+        data->retire_receiver();
+        app->deliver_focus_notifications();
     }
 
     auto const& owned_children = children();
@@ -265,11 +273,21 @@ auto Widget::parent_widget() const -> Widget*
     return dynamic_cast<Widget*>(Object::parent());
 }
 
+auto Widget::live_widget_child(jb::core::Object* owned_child) const -> Widget*
+{
+    // Core retains the ownership link while focus-loss observers run.
+    auto* child = dynamic_cast<Widget*>(owned_child);
+    if (child && child->d_ptr<priv::WidgetPrivate>()->lifetime->alive.load() && child->parent_widget() == this) {
+        return child;
+    }
+    return nullptr;
+}
+
 auto Widget::child_widgets() const -> std::vector<Widget*>
 {
     std::vector<Widget*> widgets;
     for (auto* child : children()) {
-        if (auto* widget = live_widget_child(*this, child)) {
+        if (auto* widget = live_widget_child(child)) {
             widgets.push_back(widget);
         }
     }
@@ -309,7 +327,15 @@ auto Widget::set_parent(Widget* parent) -> bool
         old_parent->update_geometry();
     }
     invalidate_requirements();
+
+    auto const          lifetime = data->lifetime;
     jb::core::ScopeExit repaint{[&] {
+        // A focus observer may delete the pending receiver. Its destructor
+        // only knows the new parent, so retain the old region as well.
+        if (!lifetime->alive.load()) {
+            Application::instance()->request_repaint(previous);
+            return;
+        }
         request_layout();
         invalidate_change(previous);
     }};
@@ -317,6 +343,7 @@ auto Widget::set_parent(Widget* parent) -> bool
     // Snapshot both changes before the first callback can mutate either one.
     StateNotifications visibility{*this, StateNotifications::Property::Visibility, was_visible};
     StateNotifications enabled{*this, StateNotifications::Property::Enabled, was_enabled};
+    Application::instance()->revalidate_focus(FocusReason::Reparented);
     visibility.send();
     enabled.send();
     return true;
@@ -615,6 +642,16 @@ auto Widget::set_visible(bool visible) -> bool
         return true;
     }
 
+    // The focus signal runs before FocusOut. Its pending recipient can
+    // disappear before either the local commit or the final revalidation.
+    auto const lifetime = data->lifetime;
+    if (!visible) {
+        Application::instance()->clear_subtree_focus(*this, FocusReason::Hidden);
+        if (!lifetime->alive.load() || !data->visible) {
+            return true;
+        }
+    }
+
     auto const was_visible = is_visible_to_root();
     auto const previous    = displayed_region(rect());
     data->visible          = visible;
@@ -630,6 +667,12 @@ auto Widget::set_visible(bool visible) -> bool
         parent_widget()->invalidate_requirements();
     }
     jb::core::ScopeExit repaint{[&] {
+        if (!lifetime->alive.load()) {
+            // The hidden widget can no longer reach its parent. Recover
+            // the pending layout even when the old region was empty.
+            Application::instance()->request_layout();
+            return;
+        }
         if (visible) {
             request_layout();
         }
@@ -641,7 +684,15 @@ auto Widget::set_visible(bool visible) -> bool
         }
         invalidate_change(previous, newly_registered);
     }};
-    StateNotifications  notifications{*this, StateNotifications::Property::Visibility, was_visible};
+
+    StateNotifications notifications{*this, StateNotifications::Property::Visibility, was_visible};
+    if (!visible) {
+        Application::instance()->revalidate_focus(FocusReason::Hidden);
+        if (!lifetime->alive.load() || data->visible) {
+            return true;
+        }
+    }
+
     emit(visible_changed, visible);
     notifications.send();
     return true;
@@ -666,11 +717,6 @@ auto Widget::is_enabled_to_root() const -> bool
     return true;
 }
 
-void Widget::prepare_for_disable()
-{
-    // Focus evacuation will run here while callbacks can still observe the old flag.
-}
-
 void Widget::set_enabled(bool enabled)
 {
     auto* data = d_ptr<priv::WidgetPrivate>();
@@ -678,23 +724,91 @@ void Widget::set_enabled(bool enabled)
         return;
     }
 
-    auto const was_enabled = is_enabled_to_root();
+    auto const lifetime = data->lifetime;
     if (!enabled) {
-        prepare_for_disable();
+        Application::instance()->clear_subtree_focus(*this, FocusReason::Disabled);
+        if (!lifetime->alive.load() || !data->enabled) {
+            return;
+        }
     }
-    data->enabled = enabled;
+
+    auto const was_enabled = is_enabled_to_root();
+    data->enabled          = enabled;
 
     // One clipped update covers the subtree, including when a callback throws.
     // A local change masked by an ancestor needs only the local signal.
     StateNotifications  notifications{*this, StateNotifications::Property::Enabled, was_enabled};
     jb::core::ScopeExit repaint{[&] {
-        if (notifications.changed()) {
+        if (lifetime->alive.load() && notifications.changed()) {
             update();
         }
     }};
 
+    if (!enabled) {
+        Application::instance()->revalidate_focus(FocusReason::Disabled);
+        if (!lifetime->alive.load() || data->enabled) {
+            return;
+        }
+    }
+
     emit(enabled_changed, enabled);
     notifications.send();
+}
+
+auto Widget::focus_policy() const -> FocusPolicy
+{
+    return d_ptr<priv::WidgetPrivate const>()->focus_policy;
+}
+
+void Widget::set_focus_policy(FocusPolicy policy)
+{
+    if (policy > FocusPolicy::StrongFocus) {
+        jb::core::log_fatal("Widget::set_focus_policy: invalid focus policy");
+        policy = FocusPolicy::NoFocus;
+    }
+    if (policy == focus_policy()) {
+        return;
+    }
+
+    auto* app = Application::instance();
+    if (policy == FocusPolicy::NoFocus && has_focus()) {
+        auto const lifetime = d_ptr<priv::WidgetPrivate>()->lifetime;
+        app->change_focus(nullptr, FocusReason::PolicyChanged);
+        if (!lifetime->alive.load()) {
+            return;
+        }
+    }
+
+    d_ptr<priv::WidgetPrivate>()->focus_policy = policy;
+    app->revalidate_focus(FocusReason::PolicyChanged);
+}
+
+auto Widget::set_focus() -> bool
+{
+    return d_ptr<priv::WidgetPrivate>()->_application->set_focus_widget(this);
+}
+
+void Widget::clear_focus()
+{
+    if (has_focus()) {
+        d_ptr<priv::WidgetPrivate>()->_application->clear_focus();
+    }
+}
+
+auto Widget::has_focus() const -> bool
+{
+    return d_ptr<priv::WidgetPrivate const>()->_application->focus_widget() == this;
+}
+
+auto Widget::in_dying_subtree() const -> bool
+{
+    for (auto const* widget = this; widget; widget = widget->parent_widget()) {
+        auto const* data = widget->d_ptr<priv::WidgetPrivate const>();
+        if (data->tearing_down || data->deletion_committed || data->parent_visibility_during_teardown) {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto Widget::displayed_region(Rect local_rect) const -> Rect

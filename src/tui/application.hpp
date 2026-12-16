@@ -1,6 +1,8 @@
 #pragma once
 
 #include <jb/core/application.hpp>
+#include <jb/core/signal.hpp>
+#include <jb/tui/input.hpp>
 
 namespace jb::tui {
 
@@ -39,13 +41,54 @@ public:
     /// New registration requests layout before the next deferred paint.
     /// The caller retains ownership and control of visibility. A parented widget
     /// logs a fatal error and returns false with the existing registration intact.
+    /// Clears departing focus before replacement. Returns false if a callback
+    /// supersedes the registration or invalidates the proposed root.
+    /// @throws Any exception from synchronous focus notifications.
     auto set_main_widget(Widget* widget) -> bool;
+
+    /// Returns the borrowed logical target on the application thread, initially
+    /// nullptr. During notifications this already reflects the latest request.
+    [[nodiscard]] auto focus_widget() const -> Widget*;
+
+    /// Requests focus on the application thread. A live target must be shown
+    /// and enabled through the registered main tree and allow focus. Clipping
+    /// and size do not matter. Returns false without changing focus if ineligible.
+    /// Passing nullptr clears focus. Repeating the current target succeeds silently.
+    ///
+    /// A successful request commits before focus_changed, FocusOut and FocusIn.
+    /// Nested requests commit immediately. The outer call finishes notifications
+    /// for the latest target, skipping superseded intermediate targets.
+    /// Keep the application, executing receivers and their owners alive until
+    /// callbacks return, including across nested event pumps.
+    /// @throws Any exception from synchronous notifications. Committed focus
+    /// and repaint requests survive an interrupted notification.
+    [[nodiscard]] auto set_focus_widget(Widget* target) -> bool;
+
+    /// Clears keyboard focus on the application thread, if any.
+    /// @throws Any exception from synchronous notifications.
+    void clear_focus();
+
+    /// Query focus_widget() for current state, including in queued slots.
+    /// Destruction clears focus before notifying surviving observers. The
+    /// widget being destroyed no longer receives slots. Observers invoked
+    /// during teardown must not throw.
+    jb::core::Signal<> focus_changed;
 
 private:
 
     friend class Widget;
     friend class priv::FrameExclusion;
     friend struct priv::TuiObjectPrivate;
+
+    [[nodiscard]] auto can_focus(Widget const& widget) const -> bool;
+    void               change_focus(Widget* target, FocusReason reason);
+    void               deliver_focus_notifications();
+    void               clear_subtree_focus(Widget const& subtree, FocusReason reason);
+    void               revalidate_focus(FocusReason reason);
+
+    // Clear focus without callbacks. True means the destructor must run the
+    // notification driver after retiring the widget as a receiver.
+    [[nodiscard]] auto forget_dying_subtree(Widget const& subtree) -> bool;
 
     void request_layout();
 

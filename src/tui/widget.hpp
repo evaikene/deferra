@@ -3,6 +3,7 @@
 #include <jb/core/object.hpp>
 #include <jb/core/signal.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/input.hpp>
 #include <jb/tui/size_policy.hpp>
 
 #include <vector>
@@ -59,7 +60,8 @@ public:
     /// preserving parentage, visibility and enabled state.
     /// Clear main-widget registration before attaching the main widget to a parent.
     /// A successful transfer removes previous layout membership before effective
-    /// visibility and enabled notifications. Local flags stay unchanged.
+    /// visibility and enabled notifications. Focus remains only if still eligible
+    /// in the new ancestry. Local flags stay unchanged.
     /// The new parent never inserts a widget into its layout implicitly.
     /// @throws Any exception from synchronous notifications.
     auto set_parent(Widget* parent) -> bool;
@@ -182,6 +184,7 @@ public:
     auto show() -> bool;
 
     /// Sets local visibility to false.
+    /// @throws Any exception from synchronous notifications.
     auto hide() -> void;
 
     /// Sets local visibility and returns true on success. Showing a root requires
@@ -196,6 +199,8 @@ public:
     /// transition whose notifications interleave with the enclosing transition.
     /// A nested transition supersedes any pending effective event for that widget.
     /// Use is_visible_to_root() to check the current effective visibility.
+    /// Hiding clears focus in this subtree before the local flag changes.
+    /// @throws Any exception from synchronous notifications.
     auto set_visible(bool visible) -> bool;
 
     /// Returns this widget's local enabled flag, initially true.
@@ -210,6 +215,7 @@ public:
     /// still paint and participate in layout. Effective changes request a deferred
     /// repaint without invalidating size hints.
     ///
+    /// Disabling clears subtree focus before changing the local flag.
     /// After committing the flag, emits enabled_changed, then synchronously sends
     /// EnabledChangeEvent to each effectively changed widget, including hidden ones.
     /// Disable visits descendants first and enable visits ancestors first, using
@@ -218,6 +224,26 @@ public:
     /// @throws Any exception from synchronous notifications. The committed state
     /// and repaint request survive an interrupted notification.
     void set_enabled(bool enabled);
+
+    /// Returns this widget's own focus policy, initially NoFocus.
+    [[nodiscard]] auto focus_policy() const -> FocusPolicy;
+
+    /// NoFocus clears this widget's focus without affecting focusable children.
+    /// Invalid policies log a fatal error and normalize to NoFocus if logging returns.
+    /// @throws Any exception from synchronous focus notifications.
+    void set_focus_policy(FocusPolicy policy);
+
+    /// Returns whether Application::set_focus_widget() accepted this request.
+    /// Keep executing callbacks' receivers, owners and application alive.
+    /// @throws Any exception from synchronous focus notifications.
+    [[nodiscard]] auto set_focus() -> bool;
+
+    /// Clears focus only if this widget holds it.
+    /// @throws Any exception from synchronous focus notifications.
+    void clear_focus();
+
+    /// Reports logical focus, including changes made during focus callbacks.
+    [[nodiscard]] auto has_focus() const -> bool;
 
     /// Requests an asynchronous repaint of rect() on the application thread.
     /// Requests coalesce. An update made during painting belongs to a later frame.
@@ -267,6 +293,8 @@ protected:
     virtual auto enabled_change_event(EnabledChangeEvent& event) -> void;
 
     /// Reports acquisition or loss of keyboard focus. These notifications are non-cancellable.
+    /// Keep the executing widget, its owners and the application alive through delivery.
+    /// Destruction clears focus without a FocusOut into the dying subtree.
     virtual auto focus_in_event(FocusInEvent& event) -> void;
     virtual auto focus_out_event(FocusOutEvent& event) -> void;
 
@@ -286,7 +314,8 @@ private:
     friend struct priv::PaintRecipient;
     class StateNotifications;
 
-    void               prepare_for_disable();
+    [[nodiscard]] auto live_widget_child(jb::core::Object* owned_child) const -> Widget*;
+    [[nodiscard]] auto in_dying_subtree() const -> bool;
     [[nodiscard]] auto accepts_direct_input() const -> bool;
 
     void set_geometry_impl(Rect geometry, priv::LayoutPassContext* assignment);

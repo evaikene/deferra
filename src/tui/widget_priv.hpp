@@ -1,6 +1,7 @@
 #pragma once
 
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/input.hpp>
 #include <jb/tui/size_policy.hpp>
 #include <jb/tui/tui_object_priv.hpp>
 
@@ -19,9 +20,10 @@ struct LayoutWidgetRegistration;
 struct StateRecipient;
 
 struct WidgetPrivate : TuiObjectPrivate {
-    Rect geometry{};
-    bool visible = false;
-    bool enabled = true;
+    Rect        geometry{};
+    bool        visible      = false;
+    bool        enabled      = true;
+    FocusPolicy focus_policy = FocusPolicy::NoFocus;
 
     Margins    contents_margins{};
     SizePolicy horizontal_policy = SizePolicy::Preferred;

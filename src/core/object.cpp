@@ -34,33 +34,34 @@ void Object::init_common(Object* parent)
     }
 }
 
+void priv::ObjectPrivate::retire_receiver() noexcept
+{
+    // A parent may already have claimed this child without retiring its receiver.
+    deletion_committed = true;
+
+    // A nested event pump must skip queued work and any pending delete_later().
+    {
+        std::scoped_lock lock{lifetime->event_loop_mx};
+        lifetime->alive.store(false, std::memory_order_release);
+        lifetime->event_loop = nullptr;
+    }
+
+    // Direct connections can invoke slots without consulting the lifetime token.
+    std::scoped_lock lock{connections_mx};
+    for (auto const& weak : connections) {
+        if (auto connection = weak.lock()) {
+            connection->deactivate();
+        }
+    }
+    connections.clear();
+}
+
 Object::~Object()
 {
-    _d->deletion_committed = true;
-
-    // --- 1. mark this object as dead
-    {
-        std::scoped_lock lock{_d->lifetime->event_loop_mx};
-        _d->lifetime->alive.store(false, std::memory_order_release);
-        _d->lifetime->event_loop = nullptr;
-    }
-
-    // --- 2. deactivate all connections where this Object is the receiver.
-    //        This prevents slots from firing on a half-destroyed object.
-    {
-        std::scoped_lock lock{_d->connections_mx};
-        for (auto& weak : _d->connections) {
-            if (auto c = weak.lock()) {
-                c->deactivate();
-            }
-        }
-        _d->connections.clear();
-    }
-
-    //--- 3. emit the `destroyed` signal
+    _d->retire_receiver();
     emit(destroyed);
 
-    //--- 4. recursively delete all children
+    // Recursively delete all children.
     {
         std::vector<Object*> children;
         children.swap(_d->children);
@@ -77,7 +78,7 @@ Object::~Object()
         }
     }
 
-    //--- 5. unlink from parent
+    // Unlink from the parent.
     if (_d->parent) {
         auto& siblings = _d->parent->_d->children;
         auto  it       = std::ranges::find(siblings, this);
@@ -86,7 +87,6 @@ Object::~Object()
         }
     }
 
-    //--- 6. release private data
     delete _d;
 }
 
@@ -221,6 +221,12 @@ auto Object::d_ptr() const noexcept -> void*
 void Object::register_connection(std::shared_ptr<priv::ConnectionBase> const& conn)
 {
     std::scoped_lock lock{_d->connections_mx};
+
+    // A teardown observer can still hold this Object after receiver retirement.
+    if (!_d->lifetime->alive.load(std::memory_order_acquire)) {
+        conn->deactivate();
+        return;
+    }
 
     // opportunistically sweep expired entries to keep the list compact
     auto const range = std::ranges::remove_if(_d->connections, [](auto const& w) -> bool { return w.expired(); });
