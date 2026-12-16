@@ -59,6 +59,11 @@ struct ObjectPrivate {
     std::mutex                                 connections_mx;
     std::vector<std::weak_ptr<ConnectionBase>> connections;
 
+    /// Stop incoming calls and deferred deletion before a destructor invokes
+    /// observers. Safe to repeat in Object::~Object(), which still emits
+    /// destroyed and owns child deletion.
+    void retire_receiver() noexcept;
+
     virtual ~ObjectPrivate() = default;
 };
 

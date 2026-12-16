@@ -30,6 +30,10 @@ if(TARGET tui)
     target_link_libraries(tui-events-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-events-test COMMAND tui-events-test)
 
+    add_executable(tui-focus-test tui-focus-test.cpp)
+    target_link_libraries(tui-focus-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-focus-test COMMAND tui-focus-test)
+
     add_executable(tui-geometry-test tui-geometry-test.cpp)
     target_link_libraries(tui-geometry-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-geometry-test COMMAND tui-geometry-test)

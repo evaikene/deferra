@@ -108,16 +108,36 @@ auto Application::set_main_widget(Widget* widget) -> bool
         return false;
     }
 
-    auto* previous = registered_main_widget.exchange(widget, std::memory_order_relaxed);
-    if (previous != widget) {
-        if (widget && widget->visible()) {
-            widget->invalidate_subtree();
-        }
-        if (!widget && previous) {
-            d_ptr<priv::ApplicationPrivate>()->last_viewport = previous->size();
-        }
-        request_layout();
+    auto* previous = main_widget();
+    if (previous == widget) {
+        return true;
     }
+
+    auto* data = d_ptr<priv::ApplicationPrivate>();
+    if (focus_widget()) {
+        // A focus callback can replace the registration, delete the incoming
+        // root or transfer it to a parent. Never resume a stale exchange.
+        auto const      revision = data->registration_revision;
+        priv::WidgetRef incoming;
+        if (widget) {
+            incoming = {.pointer = widget, .lifetime = widget->d_ptr<priv::WidgetPrivate>()->lifetime};
+        }
+        change_focus(nullptr, FocusReason::MainWidgetChanged);
+        if (revision != data->registration_revision || (widget && (!incoming.get() || widget->parent()))) {
+            return false;
+        }
+    }
+
+    registered_main_widget.store(widget, std::memory_order_relaxed);
+    ++data->registration_revision;
+    if (widget && widget->visible()) {
+        widget->invalidate_subtree();
+    }
+    if (!widget) {
+        data->last_viewport = previous->size();
+    }
+    request_layout();
+    revalidate_focus(FocusReason::MainWidgetChanged);
     return true;
 }
 
@@ -142,7 +162,8 @@ auto Application::unregister_destroyed_widget(Widget* widget) noexcept -> bool
 {
     // Destroying an earlier main widget must preserve its replacement.
     if (registered_main_widget.compare_exchange_strong(widget, nullptr, std::memory_order_relaxed)) {
-        auto* app                                             = instance();
+        auto* app = instance();
+        ++app->d_ptr<priv::ApplicationPrivate>()->registration_revision;
         app->d_ptr<priv::ApplicationPrivate>()->last_viewport = widget->size();
         app->request_full_repaint();
         return true;
