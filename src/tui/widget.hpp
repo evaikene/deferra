@@ -9,8 +9,13 @@
 
 namespace jb::tui {
 
+class EnabledChangeEvent;
+class FocusInEvent;
+class FocusOutEvent;
 class HideEvent;
+class KeyEvent;
 class Layout;
+class MouseEvent;
 class MoveEvent;
 class PaintEvent;
 class ResizeEvent;
@@ -200,8 +205,10 @@ public:
     /// schedules a frame.
     void update(Rect local_rect);
 
-    /// Dispatches recognized notifications and returns whether the event was handled.
-    /// Recognition is independent of the event's accepted state.
+    /// Returns true for a recognized event with the matching payload, independently
+    /// of acceptance. A locally hidden widget recognizes input but leaves it ignored.
+    /// Direct delivery targets only this widget and performs no focus or Tab actions.
+    /// Keep this widget, its owners and the Application alive through each callback.
     auto event(jb::core::Event& event) -> bool override;
 
     /// Emitted with the new parent-relative geometry before the move and resize events.
@@ -227,6 +234,21 @@ protected:
     /// regardless of acceptance. Keep the widget and its owners alive through delivery.
     /// A nested event pump can process delete_later() before the callback returns.
     virtual auto paint_event(PaintEvent& event) -> void;
+
+    /// Reports an effective enabled change. Acceptance cannot cancel the change.
+    virtual auto enabled_change_event(EnabledChangeEvent& event) -> void;
+
+    /// Reports acquisition or loss of keyboard focus. These notifications are non-cancellable.
+    virtual auto focus_in_event(FocusInEvent& event) -> void;
+    virtual auto focus_out_event(FocusOutEvent& event) -> void;
+
+    /// Override to handle input. Call accept() to consume it or ignore() to leave it unhandled.
+    /// The default handlers do nothing.
+    virtual auto key_press_event(KeyEvent& event) -> void;
+    virtual auto key_release_event(KeyEvent& event) -> void;
+    virtual auto mouse_press_event(MouseEvent& event) -> void;
+    virtual auto mouse_release_event(MouseEvent& event) -> void;
+    virtual auto mouse_move_event(MouseEvent& event) -> void;
 
 private:
 

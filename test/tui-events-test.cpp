@@ -43,6 +43,15 @@ TEST_CASE("TUI notifications have distinct reserved user event IDs", "[tui][even
     STATIC_CHECK(EventTypes::Resize == EventTypes::TuiBase + 2);
     STATIC_CHECK(EventTypes::Show == EventTypes::TuiBase + 3);
     STATIC_CHECK(EventTypes::Hide == EventTypes::TuiBase + 4);
+    STATIC_CHECK(EventTypes::Paint == EventTypes::TuiBase + 5);
+    STATIC_CHECK(EventTypes::EnabledChange == EventTypes::TuiBase + 6);
+    STATIC_CHECK(EventTypes::FocusIn == EventTypes::TuiBase + 7);
+    STATIC_CHECK(EventTypes::FocusOut == EventTypes::TuiBase + 8);
+    STATIC_CHECK(EventTypes::KeyPress == EventTypes::TuiBase + 9);
+    STATIC_CHECK(EventTypes::KeyRelease == EventTypes::TuiBase + 10);
+    STATIC_CHECK(EventTypes::MousePress == EventTypes::TuiBase + 11);
+    STATIC_CHECK(EventTypes::MouseRelease == EventTypes::TuiBase + 12);
+    STATIC_CHECK(EventTypes::MouseMove == EventTypes::TuiBase + 13);
 }
 
 TEST_CASE("TUI move events retain copies of both positions", "[tui][event]")

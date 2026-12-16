@@ -30,6 +30,10 @@ if(TARGET tui)
     target_link_libraries(tui-geometry-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-geometry-test COMMAND tui-geometry-test)
 
+    add_executable(tui-input-events-test tui-input-events-test.cpp)
+    target_link_libraries(tui-input-events-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-input-events-test COMMAND tui-input-events-test)
+
     add_executable(tui-invalidation-test tui-invalidation-test.cpp)
     target_include_directories(tui-invalidation-test PRIVATE ../src/tui)
     target_link_libraries(tui-invalidation-test PRIVATE tui Catch2::Catch2WithMain)
