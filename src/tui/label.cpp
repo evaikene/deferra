@@ -5,6 +5,7 @@
 #include "text_priv.hpp"
 
 #include <jb/core/scope_exit.hpp>
+#include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/painter.hpp>
@@ -102,9 +103,17 @@ auto Label::minimum_size_hint() const -> Size
 
 void Label::paint_event(PaintEvent& event)
 {
+    auto&             painter = event.painter();
+    PainterStateGuard guard{painter};
+    if (!is_enabled_to_root()) {
+        auto style = painter.style();
+        style.attributes.set(TextAttribute::Dim);
+        painter.set_style(style);
+    }
+
     // The event only describes the visible fragment. Clipping must not shift or shorten the line.
     auto const* data = d_ptr<priv::LabelPrivate const>();
-    event.painter().draw_text(contents_rect(), data->text, data->alignment, data->elide_mode);
+    painter.draw_text(contents_rect(), data->text, data->alignment, data->elide_mode);
 }
 
 } // namespace jb::tui

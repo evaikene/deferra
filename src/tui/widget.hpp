@@ -56,10 +56,12 @@ public:
     /// Returns true for a successful transfer or a valid same-parent request.
     /// Core validates ownership and rejects requests for widgets committed to deletion.
     /// Rejections log a fatal error and return false if execution continues,
-    /// preserving parentage and visibility.
+    /// preserving parentage, visibility and enabled state.
     /// Clear main-widget registration before attaching the main widget to a parent.
-    /// A successful transfer removes previous layout membership before visibility
-    /// notifications. The new parent never inserts a widget into its layout implicitly.
+    /// A successful transfer removes previous layout membership before effective
+    /// visibility and enabled notifications. Local flags stay unchanged.
+    /// The new parent never inserts a widget into its layout implicitly.
+    /// @throws Any exception from synchronous notifications.
     auto set_parent(Widget* parent) -> bool;
 
     /// Returns whether @p widget is a strict descendant of this widget.
@@ -196,6 +198,27 @@ public:
     /// Use is_visible_to_root() to check the current effective visibility.
     auto set_visible(bool visible) -> bool;
 
+    /// Returns this widget's local enabled flag, initially true.
+    [[nodiscard]] auto is_enabled() const -> bool;
+
+    /// Returns true when this widget and every widget ancestor are enabled,
+    /// regardless of visibility or registration. A dying parent's last effective
+    /// state applies until a successful detach or reparent.
+    [[nodiscard]] auto is_enabled_to_root() const -> bool;
+
+    /// Changes the local flag. An unchanged value does nothing. Disabled widgets
+    /// still paint and participate in layout. Effective changes request a deferred
+    /// repaint without invalidating size hints.
+    ///
+    /// After committing the flag, emits enabled_changed, then synchronously sends
+    /// EnabledChangeEvent to each effectively changed widget, including hidden ones.
+    /// Disable visits descendants first and enable visits ancestors first, using
+    /// current ancestry. Nested transitions can supersede pending notifications.
+    /// Keep executing widgets, their owners and the application alive during callbacks.
+    /// @throws Any exception from synchronous notifications. The committed state
+    /// and repaint request survive an interrupted notification.
+    void set_enabled(bool enabled);
+
     /// Requests an asynchronous repaint of rect() on the application thread.
     /// Requests coalesce. An update made during painting belongs to a later frame.
     void update();
@@ -206,7 +229,9 @@ public:
     void update(Rect local_rect);
 
     /// Returns true for a recognized event with the matching payload, independently
-    /// of acceptance. A locally hidden widget recognizes input but leaves it ignored.
+    /// of acceptance. Locally hidden or effectively disabled widgets recognize
+    /// input but leave it ignored. Input is also suppressed during teardown
+    /// of the widget or its ancestors.
     /// Direct delivery targets only this widget and performs no focus or Tab actions.
     /// Keep this widget, its owners and the Application alive through each callback.
     auto event(jb::core::Event& event) -> bool override;
@@ -216,6 +241,9 @@ public:
 
     /// Emitted when this widget's local visibility flag changes.
     jb::core::Signal<bool> visible_changed;
+
+    /// Emitted only for a local change, even when an ancestor remains disabled.
+    jb::core::Signal<bool> enabled_changed;
 
 protected:
 
@@ -256,7 +284,10 @@ private:
     friend class Application;
     friend struct priv::LayoutNode;
     friend struct priv::PaintRecipient;
-    class VisibilityNotifications;
+    class StateNotifications;
+
+    void               prepare_for_disable();
+    [[nodiscard]] auto accepts_direct_input() const -> bool;
 
     void set_geometry_impl(Rect geometry, priv::LayoutPassContext* assignment);
     void invalidate_requirements();

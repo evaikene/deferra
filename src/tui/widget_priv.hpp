@@ -16,17 +16,12 @@ class Layout;
 namespace priv {
 
 struct LayoutWidgetRegistration;
-
-struct VisibilityRecipient {
-    Widget* widget;
-
-    // The first entry identifies the snapshot even after it has been consumed.
-    VisibilityRecipient const* snapshot_begin = nullptr;
-};
+struct StateRecipient;
 
 struct WidgetPrivate : TuiObjectPrivate {
     Rect geometry{};
     bool visible = false;
+    bool enabled = true;
 
     Margins    contents_margins{};
     SizePolicy horizontal_policy = SizePolicy::Preferred;
@@ -39,11 +34,14 @@ struct WidgetPrivate : TuiObjectPrivate {
     bool                                    geometry_dirty = false;
     std::uint64_t                           requirements   = 0;
 
-    // The dying parent's last effective visibility. Ends typed ancestry at this link.
+    // The dying parent's last effective flags. Ends typed ancestry at this link.
     std::optional<bool> parent_visibility_during_teardown;
+    std::optional<bool> parent_enabled_during_teardown;
 
-    // Borrows an entry in a synchronous visibility notification snapshot.
-    VisibilityRecipient* pending_visibility_recipient = nullptr;
+    // Each property borrows its own synchronous snapshot entry. A reparent
+    // can change both properties before either set of callbacks runs.
+    StateRecipient* pending_visibility_recipient = nullptr;
+    StateRecipient* pending_enabled_recipient    = nullptr;
 };
 
 } // namespace priv

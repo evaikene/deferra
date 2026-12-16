@@ -12,6 +12,7 @@
 #include <jb/core/scope_exit.hpp>
 #include <jb/tui/application.hpp>
 #include <jb/tui/box_layout.hpp>
+#include <jb/tui/cell.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/geometry.hpp>
 #include <jb/tui/label.hpp>
@@ -22,6 +23,7 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -231,6 +233,86 @@ struct Row {
 };
 
 } // namespace
+
+TEST_CASE("Enabled changes repaint labels in place without measuring or arranging", "[tui][layout][enabled]")
+{
+    RecordingOutput output;
+    FrameProbe      app;
+    app.use_output(output);
+    Widget root;
+    root.resize({.width = 6, .height = 1});
+    auto* first  = new Label{"ab", &root};
+    auto* last   = new Label{"xyz", &root};
+    auto* layout = install<CountingBox>(root, *first, last);
+    REQUIRE(root.show());
+    app.pump();
+
+    auto const first_rect   = first->geometry();
+    auto const last_rect    = last->geometry();
+    auto const preferred    = root.size_hint();
+    auto const minimum      = root.minimum_size_hint();
+    auto const pairs        = layout->probe().pairs;
+    auto const arrangements = layout->probe().arrangements;
+    auto       check_frame  = [&](std::size_t presentations, bool dim) {
+        CHECK(output.writes.size() == presentations);
+        REQUIRE(app.row() == U"abxyz ");
+        for (int x = 0; x < 5; ++x) {
+            CHECK(app.frame().cell_at({.x = x}).style.attributes.test(jb::tui::TextAttribute::Dim) == dim);
+        }
+        CHECK_FALSE(app.layout_requested());
+        CHECK(first->geometry() == first_rect);
+        CHECK(last->geometry() == last_rect);
+        CHECK(root.size_hint() == preferred);
+        CHECK(root.minimum_size_hint() == minimum);
+        CHECK(layout->probe().pairs == pairs);
+        CHECK(layout->probe().arrangements == arrangements);
+    };
+
+    root.set_enabled(true);
+    CHECK_FALSE(app.queued());
+    check_frame(1, false);
+
+    root.set_enabled(false);
+    root.set_enabled(true);
+    root.set_enabled(false);
+    CHECK(app.queued());
+    check_frame(1, false);
+    app.pump();
+    check_frame(2, true);
+
+    // The local change is masked. Neither it nor a repeated disable needs a frame.
+    first->set_enabled(false);
+    first->set_enabled(true);
+    root.set_enabled(false);
+    CHECK_FALSE(app.queued());
+
+    root.set_enabled(true);
+    check_frame(2, true);
+    app.pump();
+    check_frame(3, false);
+    CHECK_FALSE(app.queued());
+}
+
+TEST_CASE("An interrupted enabled notification preserves committed repaint work", "[tui][layout][enabled]")
+{
+    Row<CountingBox> row;
+    row.root.enabled_changed.connect(&row.root, [](bool enabled) {
+        if (!enabled) {
+            throw std::runtime_error{"interrupted disable"};
+        }
+    });
+
+    REQUIRE_THROWS_AS(row.root.set_enabled(false), std::runtime_error);
+    CHECK_FALSE(row.first->is_enabled_to_root());
+    CHECK(row.app.queued());
+    CHECK_FALSE(row.app.layout_requested());
+    row.app.pump();
+    CHECK(row.app.frame().cell_at({}).style.attributes.test(jb::tui::TextAttribute::Dim));
+
+    row.root.set_enabled(true);
+    row.app.pump();
+    CHECK_FALSE(row.app.frame().cell_at({}).style.attributes.test(jb::tui::TextAttribute::Dim));
+}
 
 TEST_CASE("Nested boxes resize immediately and share a frame with deferred label negotiation", "[tui][layout]")
 {

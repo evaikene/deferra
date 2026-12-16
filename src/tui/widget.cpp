@@ -11,6 +11,7 @@
 #include <jb/core/event.hpp>
 #include <jb/core/logging.hpp>
 #include <jb/core/object.hpp>
+#include <jb/core/object_priv.hpp>
 #include <jb/core/scope_exit.hpp>
 #include <jb/tui/events.hpp>
 #include <jb/tui/size_policy.hpp>
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <utility>
 
 namespace jb::tui {
@@ -41,70 +43,107 @@ auto live_widget_child(Widget const& parent, jb::core::Object* owned_child) -> W
 
 } // namespace
 
-class Widget::VisibilityNotifications {
-public:
+namespace priv {
 
-    VisibilityNotifications(Widget& widget, bool was_visible)
-        : _visible(widget.is_visible_to_root())
+struct StateRecipient {
+    Widget*                                       widget;
+    std::weak_ptr<jb::core::priv::ObjectLifetime> lifetime;
+    StateRecipient const*                         snapshot_begin = nullptr;
+
+    auto live_widget() const -> Widget*
     {
-        if (_visible == was_visible) {
+        if (!widget) {
+            return nullptr;
+        }
+        auto const token = lifetime.lock();
+        return token && token->alive.load() ? widget : nullptr;
+    }
+};
+
+} // namespace priv
+
+// Both properties propagate through locally true branches. Each transition
+// owns a separate snapshot so nested callbacks can supersede individual entries.
+class Widget::StateNotifications {
+public:
+    enum class Property : std::uint8_t {
+        Visibility,
+        Enabled
+    };
+
+    StateNotifications(Widget& widget, Property property, bool previous)
+        : _property(property)
+        , _value(effective_value(widget))
+    {
+        if (_value == previous) {
             return;
         }
 
         collect(widget);
 
-        // The snapshot has stable entries from this point on. Destruction or a
-        // newer effective transition can invalidate an entry during a callback.
+        // Publish pointers only after the vector has reached its final size.
         for (auto& recipient : _recipients) {
             recipient.snapshot_begin = _recipients.data();
-            auto* data               = recipient.widget->d_ptr<priv::WidgetPrivate>();
-            if (data->pending_visibility_recipient) {
-                data->pending_visibility_recipient->widget = nullptr;
+            auto& pending            = pending_slot(*recipient.widget);
+            if (pending) {
+                pending->widget = nullptr;
             }
-            data->pending_visibility_recipient = &recipient;
+            pending = &recipient;
         }
     }
 
-    ~VisibilityNotifications()
+    ~StateNotifications()
     {
+        // An exception may leave live recipients awaiting delivery.
         for (auto const& recipient : _recipients) {
-            if (recipient.widget) {
-                recipient.widget->d_ptr<priv::WidgetPrivate>()->pending_visibility_recipient = nullptr;
+            if (auto* widget = recipient.live_widget()) {
+                pending_slot(*widget) = nullptr;
             }
         }
     }
 
-    VisibilityNotifications(VisibilityNotifications const&)                    = delete;
-    auto operator=(VisibilityNotifications const&) -> VisibilityNotifications& = delete;
+    StateNotifications(StateNotifications const&)                    = delete;
+    auto operator=(StateNotifications const&) -> StateNotifications& = delete;
+
+    [[nodiscard]] auto changed() const -> bool { return !_recipients.empty(); }
 
     void send()
     {
         for (auto& recipient : _recipients) {
-            while (recipient.widget) {
+            while (auto* widget = recipient.live_widget()) {
                 // A callback can reparent pending recipients. Recheck ancestry
                 // before each delivery and keep the original order otherwise.
-                auto* next =
-                    _visible ? pending_show_ancestor(*recipient.widget) : first_pending_hide(*recipient.widget);
+                auto* next = _value ? pending_ancestor(*widget) : first_pending_descendant(*widget);
                 dispatch(next ? *next : recipient);
             }
         }
     }
 
 private:
-
-    auto pending_recipient(Widget const& widget) const -> priv::VisibilityRecipient*
+    auto effective_value(Widget const& widget) const -> bool
     {
-        auto* recipient = widget.d_ptr<priv::WidgetPrivate const>()->pending_visibility_recipient;
+        return _property == Property::Visibility ? widget.is_visible_to_root() : widget.is_enabled_to_root();
+    }
+
+    auto pending_slot(Widget& widget) const -> priv::StateRecipient*&
+    {
+        auto* data = widget.d_ptr<priv::WidgetPrivate>();
+        return _property == Property::Visibility ? data->pending_visibility_recipient : data->pending_enabled_recipient;
+    }
+
+    auto pending_recipient(Widget& widget) const -> priv::StateRecipient*
+    {
+        auto* recipient = pending_slot(widget);
         if (recipient && recipient->snapshot_begin == _recipients.data()) {
             return recipient;
         }
         return nullptr;
     }
 
-    auto pending_show_ancestor(Widget const& widget) const -> priv::VisibilityRecipient*
+    auto pending_ancestor(Widget const& widget) const -> priv::StateRecipient*
     {
-        priv::VisibilityRecipient* first = nullptr;
-        for (auto const* parent = widget.parent_widget(); parent; parent = parent->parent_widget()) {
+        priv::StateRecipient* first = nullptr;
+        for (auto* parent = widget.parent_widget(); parent; parent = parent->parent_widget()) {
             if (auto* recipient = pending_recipient(*parent)) {
                 first = recipient;
             }
@@ -112,11 +151,11 @@ private:
         return first;
     }
 
-    auto first_pending_hide(Widget const& widget) const -> priv::VisibilityRecipient*
+    auto first_pending_descendant(Widget& widget) const -> priv::StateRecipient*
     {
         for (auto* child : widget.children()) {
-            if (auto const* widget_child = live_widget_child(widget, child)) {
-                if (auto* recipient = first_pending_hide(*widget_child)) {
+            if (auto* widget_child = live_widget_child(widget, child)) {
+                if (auto* recipient = first_pending_descendant(*widget_child)) {
                     return recipient;
                 }
             }
@@ -124,13 +163,21 @@ private:
         return pending_recipient(widget);
     }
 
-    void dispatch(priv::VisibilityRecipient& recipient) const
+    void dispatch(priv::StateRecipient& recipient) const
     {
-        // Drop the pending entry before invoking user code, which may destroy
-        // the recipient or start a new visibility change.
-        auto* widget                                                       = std::exchange(recipient.widget, nullptr);
-        widget->d_ptr<priv::WidgetPrivate>()->pending_visibility_recipient = nullptr;
-        if (_visible) {
+        // Consume before calling user code. A nested transition can install
+        // a new pending entry for the same property immediately.
+        auto* widget          = std::exchange(recipient.widget, nullptr);
+        pending_slot(*widget) = nullptr;
+        if (effective_value(*widget) != _value) {
+            return;
+        }
+
+        if (_property == Property::Enabled) {
+            EnabledChangeEvent event{_value};
+            jb::core::Application::send_event(widget, event);
+        }
+        else if (_value) {
             ShowEvent event;
             jb::core::Application::send_event(widget, event);
         }
@@ -142,24 +189,28 @@ private:
 
     void collect(Widget& widget)
     {
-        if (_visible) {
-            _recipients.push_back({.widget = &widget});
+        auto const& lifetime = widget.d_ptr<priv::WidgetPrivate>()->lifetime;
+        if (_value) {
+            _recipients.push_back({.widget = &widget, .lifetime = lifetime});
         }
 
-        // A locally hidden child keeps its entire subtree effectively hidden.
+        // A locally false flag masks this transition for the entire branch.
+        // Visibility never filters enabled changes, even for hidden subtrees.
         for (auto* child : widget.children()) {
-            if (auto* widget_child = live_widget_child(widget, child); widget_child && widget_child->visible()) {
-                collect(*widget_child);
+            auto* candidate = live_widget_child(widget, child);
+            if (candidate && (_property == Property::Visibility ? candidate->visible() : candidate->is_enabled())) {
+                collect(*candidate);
             }
         }
 
-        if (!_visible) {
-            _recipients.push_back({.widget = &widget});
+        if (!_value) {
+            _recipients.push_back({.widget = &widget, .lifetime = lifetime});
         }
     }
 
-    bool const                             _visible;
-    std::vector<priv::VisibilityRecipient> _recipients;
+    Property const                    _property;
+    bool const                        _value;
+    std::vector<priv::StateRecipient> _recipients;
 };
 
 Widget::Widget(Widget* parent)
@@ -186,18 +237,17 @@ Widget::~Widget()
     auto const& owned_children = children();
     if (!owned_children.empty()) {
         auto const visible_during_teardown = is_visible_to_root();
+        auto const enabled_during_teardown = is_enabled_to_root();
 
         // Core keeps children linked through its destroyed signal. Preserve
-        // their visibility while stopping typed walks at the dying parent.
+        // their inherited state while stopping typed walks at the dying parent.
         for (auto* child : owned_children) {
             if (auto* widget = dynamic_cast<Widget*>(child)) {
-                widget->d_ptr<priv::WidgetPrivate>()->parent_visibility_during_teardown = visible_during_teardown;
+                auto* child_data                              = widget->d_ptr<priv::WidgetPrivate>();
+                child_data->parent_visibility_during_teardown = visible_during_teardown;
+                child_data->parent_enabled_during_teardown    = enabled_during_teardown;
             }
         }
-    }
-
-    if (auto* recipient = data->pending_visibility_recipient) {
-        recipient->widget = nullptr;
     }
 
     // Clear registration before Object emits destroyed from its base destructor.
@@ -238,6 +288,7 @@ auto Widget::set_parent(Widget* parent) -> bool
     }
 
     auto const was_visible = is_visible_to_root();
+    auto const was_enabled = is_enabled_to_root();
 
     auto*      old_parent = parent_widget();
     auto const previous   = displayed_region(rect());
@@ -247,6 +298,7 @@ auto Widget::set_parent(Widget* parent) -> bool
 
     auto* data = d_ptr<priv::WidgetPrivate>();
     data->parent_visibility_during_teardown.reset();
+    data->parent_enabled_during_teardown.reset();
 
     // A rejected transfer must leave membership intact. Invalidate both
     // participating chains before observers can ask for their new hints.
@@ -261,7 +313,12 @@ auto Widget::set_parent(Widget* parent) -> bool
         request_layout();
         invalidate_change(previous);
     }};
-    VisibilityNotifications{*this, was_visible}.send();
+
+    // Snapshot both changes before the first callback can mutate either one.
+    StateNotifications visibility{*this, StateNotifications::Property::Visibility, was_visible};
+    StateNotifications enabled{*this, StateNotifications::Property::Enabled, was_enabled};
+    visibility.send();
+    enabled.send();
     return true;
 }
 
@@ -572,7 +629,7 @@ auto Widget::set_visible(bool visible) -> bool
     if (!visible && parent_widget()) {
         parent_widget()->invalidate_requirements();
     }
-    jb::core::ScopeExit     repaint{[&] {
+    jb::core::ScopeExit repaint{[&] {
         if (visible) {
             request_layout();
         }
@@ -584,10 +641,60 @@ auto Widget::set_visible(bool visible) -> bool
         }
         invalidate_change(previous, newly_registered);
     }};
-    VisibilityNotifications notifications{*this, was_visible};
+    StateNotifications  notifications{*this, StateNotifications::Property::Visibility, was_visible};
     emit(visible_changed, visible);
     notifications.send();
     return true;
+}
+
+auto Widget::is_enabled() const -> bool
+{
+    return d_ptr<priv::WidgetPrivate const>()->enabled;
+}
+
+auto Widget::is_enabled_to_root() const -> bool
+{
+    for (auto const* widget = this; widget; widget = widget->parent_widget()) {
+        auto const* data = widget->d_ptr<priv::WidgetPrivate const>();
+        if (!data->enabled) {
+            return false;
+        }
+        if (data->parent_enabled_during_teardown) {
+            return *data->parent_enabled_during_teardown;
+        }
+    }
+    return true;
+}
+
+void Widget::prepare_for_disable()
+{
+    // Focus evacuation will run here while callbacks can still observe the old flag.
+}
+
+void Widget::set_enabled(bool enabled)
+{
+    auto* data = d_ptr<priv::WidgetPrivate>();
+    if (data->enabled == enabled) {
+        return;
+    }
+
+    auto const was_enabled = is_enabled_to_root();
+    if (!enabled) {
+        prepare_for_disable();
+    }
+    data->enabled = enabled;
+
+    // One clipped update covers the subtree, including when a callback throws.
+    // A local change masked by an ancestor needs only the local signal.
+    StateNotifications  notifications{*this, StateNotifications::Property::Enabled, was_enabled};
+    jb::core::ScopeExit repaint{[&] {
+        if (notifications.changed()) {
+            update();
+        }
+    }};
+
+    emit(enabled_changed, enabled);
+    notifications.send();
 }
 
 auto Widget::displayed_region(Rect local_rect) const -> Rect
@@ -700,9 +807,26 @@ void Widget::update(Rect local_rect)
     }
 }
 
+auto Widget::accepts_direct_input() const -> bool
+{
+    if (!visible()) {
+        return false;
+    }
+
+    // A dying parent ends the typed chain. Its children can still be queried
+    // or detached by destroyed slots, but cannot take input through it.
+    for (auto const* widget = this; widget; widget = widget->parent_widget()) {
+        auto const* data = widget->d_ptr<priv::WidgetPrivate const>();
+        if (!data->enabled || data->tearing_down || data->deletion_committed || data->parent_enabled_during_teardown) {
+            return false;
+        }
+    }
+    return true;
+}
+
 auto Widget::event(jb::core::Event& event) -> bool
 {
-    // Validate the payload even when visibility prevents delivery. Suppressed
+    // Validate the payload even when state prevents delivery. Suppressed
     // input is still recognized, while a mismatched event is not.
     auto const dispatch_input = [this, &event]<typename Input>(void (Widget::*handler)(Input&)) {
         auto* input = dynamic_cast<Input*>(&event);
@@ -710,7 +834,7 @@ auto Widget::event(jb::core::Event& event) -> bool
             return false;
         }
 
-        if (!visible()) {
+        if (!accepts_direct_input()) {
             input->ignore();
             return true;
         }
