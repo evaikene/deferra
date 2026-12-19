@@ -16,6 +16,7 @@ class Layout;
 
 namespace priv {
 
+class FocusExclusion;
 struct LayoutWidgetRegistration;
 struct StateRecipient;
 
@@ -24,6 +25,12 @@ struct WidgetPrivate : TuiObjectPrivate {
     bool        visible      = false;
     bool        enabled      = true;
     FocusPolicy focus_policy = FocusPolicy::NoFocus;
+    int         tab_index    = -1;
+
+    // Nonowning links to precommit operations on the synchronous call stack.
+    FocusExclusion* pending_hide        = nullptr;
+    FocusExclusion* pending_disable     = nullptr;
+    FocusExclusion* pending_policy_loss = nullptr;
 
     Margins    contents_margins{};
     SizePolicy horizontal_policy = SizePolicy::Preferred;

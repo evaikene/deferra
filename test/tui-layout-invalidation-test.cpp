@@ -284,6 +284,17 @@ TEST_CASE("Focus damage survives interrupted notification and coalesces without 
     REQUIRE(last->set_focus());
     CHECK_FALSE(app.queued());
 
+    auto const first_rect = first->geometry();
+    auto const last_rect  = last->geometry();
+    first->set_tab_index(2);
+    last->set_tab_index(1);
+    last->set_focus_policy(jb::tui::FocusPolicy::ClickFocus);
+    CHECK(last->has_focus());
+    CHECK_FALSE(app.queued());
+    CHECK_FALSE(app.layout_requested());
+    CHECK(first->geometry() == first_rect);
+    CHECK(last->geometry() == last_rect);
+
     auto connection = app.focus_changed.connect(&root, [] { throw std::runtime_error{"interrupted"}; });
     CHECK_THROWS_AS(first->set_focus(), std::runtime_error);
     connection.disconnect();
@@ -360,6 +371,9 @@ TEST_CASE("Enabled changes repaint labels in place without measuring or arrangin
 TEST_CASE("An interrupted enabled notification preserves committed repaint work", "[tui][layout][enabled]")
 {
     Row<CountingBox> row;
+    row.first->set_focus_policy(jb::tui::FocusPolicy::TabFocus);
+    REQUIRE(row.first->set_focus());
+    row.app.pump();
     row.root.enabled_changed.connect(&row.root, [](bool enabled) {
         if (!enabled) {
             throw std::runtime_error{"interrupted disable"};
@@ -368,12 +382,15 @@ TEST_CASE("An interrupted enabled notification preserves committed repaint work"
 
     REQUIRE_THROWS_AS(row.root.set_enabled(false), std::runtime_error);
     CHECK_FALSE(row.first->is_enabled_to_root());
+    CHECK(row.app.focus_widget() == nullptr);
     CHECK(row.app.queued());
     CHECK_FALSE(row.app.layout_requested());
     row.app.pump();
     CHECK(row.app.frame().cell_at({}).style.attributes.test(jb::tui::TextAttribute::Dim));
+    CHECK(row.app.frame().cell_at({.x = 2}).style.attributes.test(jb::tui::TextAttribute::Dim));
 
     row.root.set_enabled(true);
+    CHECK(row.app.focus_widget() == nullptr);
     row.app.pump();
     CHECK_FALSE(row.app.frame().cell_at({}).style.attributes.test(jb::tui::TextAttribute::Dim));
 }
