@@ -16,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using jb::tui::Application;
@@ -31,6 +32,9 @@ public:
 
     jb::core::Signal<FocusReason> entered;
     jb::core::Signal<FocusReason> left;
+    jb::core::Signal<>            hidden;
+    jb::core::Signal<>            shown;
+    jb::core::Signal<bool>        enabled_notified;
 
 protected:
     void focus_in_event(jb::tui::FocusInEvent& event) override
@@ -45,6 +49,12 @@ protected:
         event.accept(); // Notification acceptance cannot veto a change.
         emit(left, event.reason());
     }
+
+    void hide_event(jb::tui::HideEvent& /*event*/) override { emit(hidden); }
+
+    void show_event(jb::tui::ShowEvent& /*event*/) override { emit(shown); }
+
+    void enabled_change_event(jb::tui::EnabledChangeEvent& event) override { emit(enabled_notified, event.enabled()); }
 };
 
 auto add_target(Widget& parent) -> FocusProbe*
@@ -163,7 +173,7 @@ TEST_CASE("Eligibility depends on policy and the live main tree, independent of 
     candidate->set_focus_policy(static_cast<FocusPolicy>(255));
     CHECK(logs.capture->records().size() == 1);
     CHECK(candidate->focus_policy() == FocusPolicy::NoFocus);
-    CHECK(tree.app.focus_widget() == nullptr);
+    CHECK(tree.c->has_focus());
 }
 
 TEST_CASE("Nested focus requests commit immediately and serialize notifications", "[tui][focus]")
@@ -205,6 +215,99 @@ TEST_CASE("Nested focus requests commit immediately and serialize notifications"
     CHECK(tree.app.focus_widget() == tree.c);
 }
 
+TEST_CASE("Disabling from FocusIn commits before the deferred FocusOut", "[tui][focus][enabled]")
+{
+    Tree tree;
+    tree.a->enabled_changed.connect(&tree.observer, [&](bool enabled) {
+        CHECK(tree.a->is_enabled() == enabled);
+        CHECK(tree.b->has_focus());
+        tree.events.emplace_back(enabled ? "local enable A" : "local disable A");
+    });
+    tree.a->enabled_notified.connect(&tree.observer, [&](bool enabled) {
+        CHECK(tree.a->is_enabled_to_root() == enabled);
+        CHECK(tree.b->has_focus());
+        tree.events.emplace_back(enabled ? "effective enable A" : "effective disable A");
+    });
+    tree.a->entered.connect(&tree.observer, [&](FocusReason reason) {
+        CHECK(reason == FocusReason::Programmatic);
+        tree.a->set_enabled(false);
+        CHECK_FALSE(tree.a->is_enabled());
+        CHECK(tree.b->has_focus());
+        CHECK(tree.events == std::vector<std::string>{"changed", "in A", "local disable A", "effective disable A"});
+    });
+    tree.a->left.connect(&tree.observer, [&](FocusReason reason) {
+        CHECK(reason == FocusReason::Disabled);
+        CHECK_FALSE(tree.a->is_enabled());
+        CHECK(tree.b->has_focus());
+        // FocusOut runs after the disable committed, so enabling is a new change.
+        tree.a->set_enabled(true);
+        CHECK(tree.a->is_enabled());
+    });
+    tree.b->entered.connect(&tree.observer, [](FocusReason reason) { CHECK(reason == FocusReason::Disabled); });
+
+    REQUIRE(tree.a->set_focus());
+    CHECK(tree.a->is_enabled());
+    CHECK(tree.b->has_focus());
+    CHECK(tree.events == std::vector<std::string>{"changed",
+                                                  "in A",
+                                                  "local disable A",
+                                                  "effective disable A",
+                                                  "changed",
+                                                  "out A",
+                                                  "local enable A",
+                                                  "effective enable A",
+                                                  "in B"});
+}
+
+TEST_CASE("Hiding from FocusIn commits before the deferred FocusOut", "[tui][focus][visibility]")
+{
+    Tree tree;
+    tree.a->visible_changed.connect(&tree.observer, [&](bool visible) {
+        CHECK(tree.a->visible() == visible);
+        CHECK(tree.b->has_focus());
+        tree.events.emplace_back(visible ? "local show A" : "local hide A");
+    });
+    tree.a->hidden.connect(&tree.observer, [&] {
+        CHECK_FALSE(tree.a->is_visible_to_root());
+        CHECK(tree.b->has_focus());
+        tree.events.emplace_back("effective hide A");
+    });
+    tree.a->shown.connect(&tree.observer, [&] {
+        CHECK(tree.a->is_visible_to_root());
+        CHECK(tree.b->has_focus());
+        tree.events.emplace_back("effective show A");
+    });
+    tree.a->entered.connect(&tree.observer, [&](FocusReason reason) {
+        CHECK(reason == FocusReason::Programmatic);
+        tree.a->hide();
+        CHECK_FALSE(tree.a->visible());
+        CHECK(tree.b->has_focus());
+        CHECK(tree.events == std::vector<std::string>{"changed", "in A", "local hide A", "effective hide A"});
+    });
+    tree.a->left.connect(&tree.observer, [&](FocusReason reason) {
+        CHECK(reason == FocusReason::Hidden);
+        CHECK_FALSE(tree.a->visible());
+        CHECK(tree.b->has_focus());
+        // The hide already completed inside FocusIn.
+        REQUIRE(tree.a->show());
+        CHECK(tree.a->visible());
+    });
+    tree.b->entered.connect(&tree.observer, [](FocusReason reason) { CHECK(reason == FocusReason::Hidden); });
+
+    REQUIRE(tree.a->set_focus());
+    CHECK(tree.a->visible());
+    CHECK(tree.b->has_focus());
+    CHECK(tree.events == std::vector<std::string>{"changed",
+                                                  "in A",
+                                                  "local hide A",
+                                                  "effective hide A",
+                                                  "changed",
+                                                  "out A",
+                                                  "local show A",
+                                                  "effective show A",
+                                                  "in B"});
+}
+
 TEST_CASE("Pending focus targets may disappear during synchronous notifications", "[tui][focus]")
 {
     Tree tree;
@@ -242,7 +345,8 @@ TEST_CASE("A focus observer can delete a pending FocusOut recipient during loss 
     tree.events.clear();
 
     // The application signal runs before A has entered its event handler.
-    tree.app.focus_changed.connect(&tree.observer, [&] { delete tree.a; });
+    tree.app.focus_changed.connect(&tree.observer, [&] { delete std::exchange(tree.a, nullptr); });
+    auto* fallback = tree.b;
     SECTION("Hide")
     {
         tree.a->hide();
@@ -258,10 +362,11 @@ TEST_CASE("A focus observer can delete a pending FocusOut recipient during loss 
     SECTION("Reparent")
     {
         tree.b->hide();
+        fallback = tree.c;
         REQUIRE(tree.a->set_parent(tree.b));
     }
-    CHECK(tree.app.focus_widget() == nullptr);
-    CHECK(tree.events == std::vector<std::string>{"changed"});
+    CHECK(tree.app.focus_widget() == fallback);
+    CHECK(tree.events == std::vector<std::string>{"changed", fallback == tree.b ? "in B" : "in C"});
 }
 
 TEST_CASE("An eligibility change rechecks the target selected by its focus callback", "[tui][focus]")
@@ -269,18 +374,150 @@ TEST_CASE("An eligibility change rechecks the target selected by its focus callb
     Tree tree;
     REQUIRE(tree.a->set_parent(tree.b));
     REQUIRE(tree.a->set_focus());
-    SECTION("A target within the affected subtree cannot retain focus")
+    SECTION("A callback cannot refocus an ancestor pending disable")
     {
-        tree.a->left.connect(tree.b, [&](FocusReason) { static_cast<void>(tree.b->set_focus()); });
+        tree.a->left.connect(tree.b, [&](FocusReason reason) {
+            CHECK(reason == FocusReason::Disabled);
+            CHECK(tree.b->is_enabled());
+            CHECK_FALSE(tree.b->set_focus());
+            CHECK_FALSE(tree.a->set_focus());
+        });
         tree.b->set_enabled(false);
-        CHECK(tree.app.focus_widget() == nullptr);
+        CHECK(tree.c->has_focus());
     }
-    SECTION("A target outside the subtree retains focus")
+    SECTION("A callback cannot refocus a descendant pending hide")
     {
-        tree.a->left.connect(tree.c, [&](FocusReason) { CHECK(tree.c->set_focus()); });
+        tree.a->left.connect(tree.b, [&](FocusReason reason) {
+            CHECK(reason == FocusReason::Hidden);
+            CHECK(tree.b->visible());
+            CHECK_FALSE(tree.a->set_focus());
+        });
         tree.b->hide();
         CHECK(tree.c->has_focus());
     }
+    SECTION("A target outside the subtree retains focus")
+    {
+        auto* outside = add_target(tree.root);
+        tree.a->left.connect(outside, [&](FocusReason) { CHECK(outside->set_focus()); });
+        tree.b->hide();
+        CHECK(outside->has_focus());
+    }
+}
+
+TEST_CASE("Involuntary loss skips an interleaved subtree and searches backward without wrapping",
+          "[tui][focus][traversal]")
+{
+    Tree  tree;
+    auto* inside       = add_target(*tree.b);
+    auto* later_inside = add_target(*tree.b);
+    tree.a->set_tab_index(0);
+    tree.b->set_tab_index(1);
+    inside->set_tab_index(2);
+    tree.c->set_tab_index(3);
+    later_inside->set_tab_index(4);
+    REQUIRE(tree.b->set_focus());
+
+    SECTION("Search advances to a foreign candidate between ranked descendants")
+    {
+        tree.b->set_enabled(false);
+        CHECK(tree.c->has_focus());
+        tree.b->set_enabled(true);
+        CHECK(tree.c->has_focus());
+    }
+    SECTION("Search from the end prefers the nearest preceding candidate")
+    {
+        auto* last = add_target(tree.root);
+        REQUIRE(last->set_focus());
+        last->set_enabled(false);
+        CHECK(later_inside->has_focus());
+    }
+}
+
+TEST_CASE("Policy loss evacuates only the focused widget before committing NoFocus", "[tui][focus][traversal]")
+{
+    Tree  tree;
+    auto* descendant = add_target(*tree.b);
+    tree.root.set_focus_policy(FocusPolicy::StrongFocus);
+    REQUIRE(tree.b->set_focus());
+    tree.b->left.connect(&tree.observer, [&](FocusReason reason) {
+        CHECK(reason == FocusReason::PolicyChanged);
+        CHECK(tree.b->focus_policy() == FocusPolicy::StrongFocus);
+        CHECK_FALSE(tree.b->set_focus());
+    });
+
+    tree.b->set_focus_policy(FocusPolicy::NoFocus);
+    CHECK(tree.b->focus_policy() == FocusPolicy::NoFocus);
+    CHECK(descendant->has_focus());
+    tree.root.set_focus_policy(FocusPolicy::NoFocus);
+    CHECK(descendant->has_focus());
+}
+
+TEST_CASE("A nested request can cancel an uncommitted focus-invalidating change", "[tui][focus]")
+{
+    Tree tree;
+    REQUIRE(tree.a->set_focus());
+    int local_changes = 0;
+    tree.a->enabled_changed.connect(&tree.observer, [&](bool) { ++local_changes; });
+    tree.a->visible_changed.connect(&tree.observer, [&](bool) { ++local_changes; });
+
+    SECTION("Enabling cancels a pending disable even when the local flag is true")
+    {
+        tree.a->left.connect(&tree.observer, [&](FocusReason) { tree.a->set_enabled(true); });
+        tree.a->set_enabled(false);
+        CHECK(tree.a->is_enabled());
+    }
+    SECTION("Showing cancels a pending hide even when the local flag is true")
+    {
+        tree.a->left.connect(&tree.observer, [&](FocusReason) { CHECK(tree.a->show()); });
+        tree.a->hide();
+        CHECK(tree.a->visible());
+    }
+    SECTION("A repeated old policy cancels a pending NoFocus policy")
+    {
+        tree.a->left.connect(&tree.observer, [&](FocusReason) { tree.a->set_focus_policy(FocusPolicy::StrongFocus); });
+        tree.a->set_focus_policy(FocusPolicy::NoFocus);
+        CHECK(tree.a->focus_policy() == FocusPolicy::StrongFocus);
+    }
+    CHECK(local_changes == 0);
+    CHECK(tree.b->has_focus());
+    CHECK(tree.a->set_focus());
+}
+
+TEST_CASE("Repeating a pending disable emits the local change once", "[tui][focus][enabled]")
+{
+    Tree tree;
+    REQUIRE(tree.a->set_focus());
+    int local_changes = 0;
+    tree.a->enabled_changed.connect(&tree.observer, [&](bool enabled) {
+        CHECK_FALSE(enabled);
+        CHECK_FALSE(tree.a->is_enabled());
+        CHECK(tree.b->has_focus());
+        ++local_changes;
+    });
+    tree.a->left.connect(&tree.observer, [&](FocusReason) {
+        tree.a->set_enabled(false);
+        CHECK(tree.a->is_enabled()); // The outer disable still owns the commit.
+    });
+    tree.a->set_enabled(false);
+    CHECK(local_changes == 1);
+}
+
+TEST_CASE("An interruption before disable commit releases the subtree exclusion", "[tui][focus][enabled]")
+{
+    Tree tree;
+    REQUIRE(tree.a->set_parent(tree.b));
+    REQUIRE(tree.a->set_focus());
+    auto connection = tree.a->left.connect(&tree.observer, [&](FocusReason) {
+        CHECK_FALSE(tree.b->set_focus());
+        throw std::runtime_error{"interrupted disable"};
+    });
+    tree.b->enabled_changed.connect(&tree.observer, [](bool) { FAIL("The disable never committed"); });
+
+    CHECK_THROWS_AS(tree.b->set_enabled(false), std::runtime_error);
+    connection.disconnect();
+    CHECK(tree.b->is_enabled());
+    CHECK(tree.c->has_focus());
+    CHECK(tree.a->set_focus());
 }
 
 TEST_CASE("Queued focus observers query current state after the original target dies", "[tui][focus]")
@@ -391,6 +628,93 @@ TEST_CASE("Focus follows only committed and eligible parent transfers", "[tui][f
     REQUIRE(tree.a->set_parent(tree.b));
     CHECK(tree.app.focus_widget() == nullptr);
     CHECK(tree.events == std::vector<std::string>{"changed", "out A"});
+}
+
+TEST_CASE("An ineligible transfer uses the old focus order before notifying effective state", "[tui][focus][traversal]")
+{
+    Tree  tree;
+    auto* hidden_parent = new Widget{&tree.root};
+    hidden_parent->set_enabled(false);
+    REQUIRE(tree.a->set_focus());
+    tree.events.clear();
+
+    tree.a->hidden.connect(&tree.observer, [&] {
+        CHECK(tree.b->has_focus());
+        tree.events.emplace_back("hide A");
+    });
+    tree.a->enabled_notified.connect(&tree.observer, [&](bool enabled) {
+        CHECK(tree.b->has_focus());
+        CHECK(tree.a->is_enabled_to_root() == enabled);
+        tree.events.emplace_back(enabled ? "enable A" : "disable A");
+    });
+
+    SECTION("Fallback uses the old anchor")
+    {
+        tree.a->left.connect(&tree.observer, [&](FocusReason reason) {
+            CHECK(reason == FocusReason::Reparented);
+            CHECK(tree.a->parent_widget() == hidden_parent);
+            CHECK(tree.b->has_focus());
+        });
+
+        // A formerly preceded B. Under its new parent it would follow C.
+        REQUIRE(tree.a->set_parent(hidden_parent));
+        CHECK(tree.events == std::vector<std::string>{"changed", "out A", "in B", "hide A", "disable A"});
+    }
+    SECTION("FocusOut can move the widget back and request focus explicitly")
+    {
+        tree.a->left.connect(&tree.observer, [&](FocusReason reason) {
+            CHECK(reason == FocusReason::Reparented);
+            CHECK(tree.a->parent_widget() == hidden_parent);
+            CHECK(tree.b->has_focus());
+            REQUIRE(tree.a->set_parent(&tree.root));
+            CHECK(tree.a->set_focus());
+        });
+
+        REQUIRE(tree.a->set_parent(hidden_parent));
+        CHECK(tree.a->parent_widget() == &tree.root);
+        CHECK(tree.a->has_focus());
+        CHECK(tree.events == std::vector<std::string>{"changed", "out A", "enable A", "changed", "in A"});
+    }
+}
+
+TEST_CASE("Root replacement and destruction do not select a fallback in either tree", "[tui][focus][traversal]")
+{
+    Application app{0, nullptr};
+    auto        root    = std::make_unique<Widget>();
+    auto*       focused = add_target(*root);
+    auto*       sibling = add_target(*root);
+    Widget      incoming;
+    auto*       replacement = add_target(incoming);
+    REQUIRE(root->show());
+    REQUIRE(focused->set_focus());
+
+    jb::core::Object observer;
+    int              exits = 0;
+    focused->left.connect(&observer, [&](FocusReason reason) {
+        CHECK(reason == FocusReason::MainWidgetChanged);
+        ++exits;
+    });
+    sibling->entered.connect(&observer, [](FocusReason) { FAIL("The departing root cannot supply fallback"); });
+    replacement->entered.connect(&observer, [](FocusReason) { FAIL("The incoming root never acquires focus"); });
+
+    SECTION("Root replacement")
+    {
+        REQUIRE(app.set_main_widget(&incoming));
+        REQUIRE(incoming.show());
+        CHECK(exits == 1);
+    }
+    SECTION("Root unregistration")
+    {
+        REQUIRE(app.set_main_widget(nullptr));
+        CHECK(exits == 1);
+    }
+    SECTION("Root destruction")
+    {
+        root.reset();
+        CHECK(app.main_widget() == nullptr);
+        CHECK(exits == 0);
+    }
+    CHECK(app.focus_widget() == nullptr);
 }
 
 TEST_CASE("A focus callback can supersede a pending main widget exchange", "[tui][focus]")

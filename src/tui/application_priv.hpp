@@ -20,6 +20,8 @@ class Widget;
 
 namespace priv {
 
+class FocusExclusion;
+
 struct WidgetRef {
     Widget*                                       pointer = nullptr;
     std::weak_ptr<jb::core::priv::ObjectLifetime> lifetime;
@@ -51,12 +53,13 @@ struct ApplicationPrivate : jb::core::priv::ApplicationPrivate {
 
     // Logical focus changes immediately. Only a delivered FocusIn earns
     // a matching FocusOut, even if several requests arrive in one callback.
-    WidgetRef     logical_focus;
-    WidgetRef     notified_focus;
-    std::uint64_t focus_revision    = 0;
-    std::uint64_t signaled_revision = 0;
-    FocusReason   pending_reason    = FocusReason::Programmatic;
-    bool          delivering_focus  = false;
+    WidgetRef       logical_focus;
+    WidgetRef       notified_focus;
+    std::uint64_t   focus_revision    = 0;
+    std::uint64_t   signaled_revision = 0;
+    FocusReason     pending_reason    = FocusReason::Programmatic;
+    bool            delivering_focus  = false;
+    FocusExclusion* focus_exclusion   = nullptr;
 
     // All frame state belongs to the application thread. The renderer borrows the sink.
     detail::NullTerminalOutput null_output;

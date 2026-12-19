@@ -1,6 +1,7 @@
 #include "widget.hpp"
 
 #include "application.hpp"
+#include "focus_priv.hpp"
 #include "geometry_priv.hpp"
 #include "layout.hpp"
 #include "layout_geometry_priv.hpp"
@@ -305,8 +306,10 @@ auto Widget::set_parent(Widget* parent) -> bool
         return false;
     }
 
-    auto const was_visible = is_visible_to_root();
-    auto const was_enabled = is_enabled_to_root();
+    auto*                  app = Application::instance();
+    priv::FocusOrder const old_order{*app, this};
+    auto const             was_visible = is_visible_to_root();
+    auto const             was_enabled = is_enabled_to_root();
 
     auto*      old_parent = parent_widget();
     auto const previous   = displayed_region(rect());
@@ -343,7 +346,13 @@ auto Widget::set_parent(Widget* parent) -> bool
     // Snapshot both changes before the first callback can mutate either one.
     StateNotifications visibility{*this, StateNotifications::Property::Visibility, was_visible};
     StateNotifications enabled{*this, StateNotifications::Property::Enabled, was_enabled};
-    Application::instance()->revalidate_focus(FocusReason::Reparented);
+    if (auto* focused = app->focus_widget(); focused && !app->can_focus(*focused)) {
+        // The transfer is committed. A rejected transfer above never reaches
+        // focus observers, and fallback still uses the former anchor position.
+        if (!old_order.evacuate(FocusReason::Reparented, this)) {
+            app->revalidate_focus(FocusReason::Reparented);
+        }
+    }
     visibility.send();
     enabled.send();
     return true;
@@ -634,6 +643,12 @@ auto Widget::set_visible(bool visible) -> bool
     }
 
     auto* data = d_ptr<priv::WidgetPrivate>();
+    if (data->pending_hide) {
+        if (!visible) {
+            return true;
+        }
+        data->pending_hide->cancel();
+    }
     if (data->visible == visible) {
         if (newly_registered) {
             invalidate_subtree();
@@ -642,14 +657,9 @@ auto Widget::set_visible(bool visible) -> bool
         return true;
     }
 
-    // The focus signal runs before FocusOut. Its pending recipient can
-    // disappear before either the local commit or the final revalidation.
     auto const lifetime = data->lifetime;
-    if (!visible) {
-        Application::instance()->clear_subtree_focus(*this, FocusReason::Hidden);
-        if (!lifetime->alive.load() || !data->visible) {
-            return true;
-        }
+    if (!visible && !evacuate_focus(FocusReason::Hidden, data->pending_hide)) {
+        return true;
     }
 
     auto const was_visible = is_visible_to_root();
@@ -686,13 +696,6 @@ auto Widget::set_visible(bool visible) -> bool
     }};
 
     StateNotifications notifications{*this, StateNotifications::Property::Visibility, was_visible};
-    if (!visible) {
-        Application::instance()->revalidate_focus(FocusReason::Hidden);
-        if (!lifetime->alive.load() || data->visible) {
-            return true;
-        }
-    }
-
     emit(visible_changed, visible);
     notifications.send();
     return true;
@@ -720,16 +723,21 @@ auto Widget::is_enabled_to_root() const -> bool
 void Widget::set_enabled(bool enabled)
 {
     auto* data = d_ptr<priv::WidgetPrivate>();
+    if (data->pending_disable) {
+        if (!enabled) {
+            return;
+        }
+        // The stored flag is still true. Cancel the outer operation even
+        // though this request has no local state or damage of its own.
+        data->pending_disable->cancel();
+    }
     if (data->enabled == enabled) {
         return;
     }
 
     auto const lifetime = data->lifetime;
-    if (!enabled) {
-        Application::instance()->clear_subtree_focus(*this, FocusReason::Disabled);
-        if (!lifetime->alive.load() || !data->enabled) {
-            return;
-        }
+    if (!enabled && !evacuate_focus(FocusReason::Disabled, data->pending_disable)) {
+        return;
     }
 
     auto const was_enabled = is_enabled_to_root();
@@ -743,13 +751,6 @@ void Widget::set_enabled(bool enabled)
             update();
         }
     }};
-
-    if (!enabled) {
-        Application::instance()->revalidate_focus(FocusReason::Disabled);
-        if (!lifetime->alive.load() || data->enabled) {
-            return;
-        }
-    }
 
     emit(enabled_changed, enabled);
     notifications.send();
@@ -766,21 +767,51 @@ void Widget::set_focus_policy(FocusPolicy policy)
         jb::core::log_fatal("Widget::set_focus_policy: invalid focus policy");
         policy = FocusPolicy::NoFocus;
     }
-    if (policy == focus_policy()) {
+    auto* data = d_ptr<priv::WidgetPrivate>();
+    if (data->pending_policy_loss) {
+        if (policy == FocusPolicy::NoFocus) {
+            return;
+        }
+        data->pending_policy_loss->cancel();
+    }
+    if (policy == data->focus_policy) {
         return;
     }
 
-    auto* app = Application::instance();
     if (policy == FocusPolicy::NoFocus && has_focus()) {
-        auto const lifetime = d_ptr<priv::WidgetPrivate>()->lifetime;
-        app->change_focus(nullptr, FocusReason::PolicyChanged);
-        if (!lifetime->alive.load()) {
+        if (!evacuate_focus(FocusReason::PolicyChanged, data->pending_policy_loss)) {
             return;
         }
     }
+    data->focus_policy = policy;
+}
 
-    d_ptr<priv::WidgetPrivate>()->focus_policy = policy;
-    app->revalidate_focus(FocusReason::PolicyChanged);
+auto Widget::tab_index() const -> int
+{
+    return d_ptr<priv::WidgetPrivate const>()->tab_index;
+}
+
+void Widget::set_tab_index(int index)
+{
+    if (index < -1) {
+        jb::core::log_fatal("Widget::set_tab_index: index must be at least -1");
+        index = -1;
+    }
+    d_ptr<priv::WidgetPrivate>()->tab_index = index;
+}
+
+auto Widget::evacuate_focus(FocusReason reason, priv::FocusExclusion*& pending) -> bool
+{
+    auto*                  app      = Application::instance();
+    auto const             lifetime = d_ptr<priv::WidgetPrivate>()->lifetime;
+    priv::FocusOrder const order{*app, this};
+
+    // Hide and disable exclude descendants even while callbacks still see the
+    // old flag. Changing a focus policy only excludes this widget.
+    bool const           include_descendants = reason != FocusReason::PolicyChanged;
+    priv::FocusExclusion exclusion{*app, *this, include_descendants, pending};
+    order.evacuate(reason);
+    return lifetime->alive.load() && exclusion.active();
 }
 
 auto Widget::set_focus() -> bool

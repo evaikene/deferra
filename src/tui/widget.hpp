@@ -23,6 +23,8 @@ class ResizeEvent;
 class ShowEvent;
 
 namespace priv {
+class FocusExclusion;
+class FocusOrder;
 struct LayoutNode;
 struct LayoutPassContext;
 struct PaintRecipient;
@@ -40,6 +42,10 @@ struct WidgetPrivate;
 /// occurs outside the application's lifetime or on another thread.
 /// The application must outlive the entire tree. No event pump is required
 /// for measurement or synchronous resize.
+///
+/// Loss of focus eligibility from hiding, disabling, reparenting or a policy
+/// change searches the former tab order forward and then backward, without
+/// wrapping. Focus clears if no eligible TabFocus or StrongFocus target remains.
 class Widget : public jb::core::Object {
 public:
 
@@ -59,9 +65,10 @@ public:
     /// Rejections log a fatal error and return false if execution continues,
     /// preserving parentage, visibility and enabled state.
     /// Clear main-widget registration before attaching the main widget to a parent.
-    /// A successful transfer removes previous layout membership before effective
-    /// visibility and enabled notifications. Focus remains only if still eligible
-    /// in the new ancestry. Local flags stay unchanged.
+    /// A successful transfer removes previous layout membership and resolves
+    /// focus before effective visibility and enabled notifications. An eligible
+    /// target keeps focus. Otherwise fallback uses the old order and skips the
+    /// moved subtree. Local flags stay unchanged.
     /// The new parent never inserts a widget into its layout implicitly.
     /// @throws Any exception from synchronous notifications.
     auto set_parent(Widget* parent) -> bool;
@@ -199,7 +206,12 @@ public:
     /// transition whose notifications interleave with the enclosing transition.
     /// A nested transition supersedes any pending effective event for that widget.
     /// Use is_visible_to_root() to check the current effective visibility.
-    /// Hiding clears focus in this subtree before the local flag changes.
+    /// If this subtree has focus, hiding moves or clears logical focus before
+    /// committing the local flag. A FocusOut delivered before the commit sees
+    /// this widget's old flag and can cancel the pending hide by calling show()
+    /// on this widget. If focus notifications are already in progress, hiding
+    /// commits and notifies synchronously. A later FocusOut sees the current
+    /// flag, and show() then starts a new transition without restoring focus.
     /// @throws Any exception from synchronous notifications.
     auto set_visible(bool visible) -> bool;
 
@@ -215,7 +227,13 @@ public:
     /// still paint and participate in layout. Effective changes request a deferred
     /// repaint without invalidating size hints.
     ///
-    /// Disabling clears subtree focus before changing the local flag.
+    /// If this subtree has focus, disabling moves or clears logical focus before
+    /// committing the local flag. A FocusOut delivered before the commit sees
+    /// this widget's old flag and can cancel the pending disable by calling
+    /// set_enabled(true) on this widget. If focus notifications are already in
+    /// progress, disabling commits and notifies synchronously. A later FocusOut
+    /// sees the current flag, and enabling then starts a new transition without
+    /// restoring focus.
     /// After committing the flag, emits enabled_changed, then synchronously sends
     /// EnabledChangeEvent to each effectively changed widget, including hidden ones.
     /// Disable visits descendants first and enable visits ancestors first, using
@@ -228,10 +246,23 @@ public:
     /// Returns this widget's own focus policy, initially NoFocus.
     [[nodiscard]] auto focus_policy() const -> FocusPolicy;
 
-    /// NoFocus clears this widget's focus without affecting focusable children.
+    /// NoFocus moves logical focus away from this widget before committing the
+    /// policy. Focusable children remain eligible. A focus callback delivered
+    /// before the commit can supersede the pending change. If focus notifications
+    /// are already in progress, the policy commits before a delayed FocusOut.
     /// Invalid policies log a fatal error and normalize to NoFocus if logging returns.
     /// @throws Any exception from synchronous focus notifications.
     void set_focus_policy(FocusPolicy policy);
+
+    /// Returns this widget's index for Tab traversal. The default is -1.
+    [[nodiscard]] auto tab_index() const -> int;
+
+    /// Ranks this widget in traversal of its registered main tree. Nonnegative
+    /// indices come first in ascending order, with ownership preorder breaking
+    /// ties. Use -1 for natural ownership preorder after all ranked entries.
+    /// Values below -1 log a fatal error and normalize to -1 if logging returns.
+    /// A change applies on the next traversal and leaves focus and layout intact.
+    void set_tab_index(int index);
 
     /// Returns whether Application::set_focus_widget() accepted this request.
     /// Keep executing callbacks' receivers, owners and application alive.
@@ -310,6 +341,8 @@ private:
 
     friend class Layout;
     friend class Application;
+    friend class priv::FocusExclusion;
+    friend class priv::FocusOrder;
     friend struct priv::LayoutNode;
     friend struct priv::PaintRecipient;
     class StateNotifications;
@@ -317,6 +350,7 @@ private:
     [[nodiscard]] auto live_widget_child(jb::core::Object* owned_child) const -> Widget*;
     [[nodiscard]] auto in_dying_subtree() const -> bool;
     [[nodiscard]] auto accepts_direct_input() const -> bool;
+    [[nodiscard]] auto evacuate_focus(FocusReason reason, priv::FocusExclusion*& pending) -> bool;
 
     void set_geometry_impl(Rect geometry, priv::LayoutPassContext* assignment);
     void invalidate_requirements();

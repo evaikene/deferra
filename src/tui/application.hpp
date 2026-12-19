@@ -10,6 +10,8 @@ struct Rect;
 class Widget;
 
 namespace priv {
+class FocusExclusion;
+class FocusOrder;
 class FrameExclusion;
 struct TuiObjectPrivate;
 } // namespace priv
@@ -77,13 +79,14 @@ public:
 private:
 
     friend class Widget;
+    friend class priv::FocusExclusion;
+    friend class priv::FocusOrder;
     friend class priv::FrameExclusion;
     friend struct priv::TuiObjectPrivate;
 
     [[nodiscard]] auto can_focus(Widget const& widget) const -> bool;
     void               change_focus(Widget* target, FocusReason reason);
     void               deliver_focus_notifications();
-    void               clear_subtree_focus(Widget const& subtree, FocusReason reason);
     void               revalidate_focus(FocusReason reason);
 
     // Clear focus without callbacks. True means the destructor must run the

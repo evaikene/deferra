@@ -99,6 +99,11 @@ if(TARGET tui)
     target_link_libraries(tui-text-scanner-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-text-scanner-test COMMAND tui-text-scanner-test)
 
+    add_executable(tui-traversal-test tui-traversal-test.cpp)
+    target_include_directories(tui-traversal-test PRIVATE ../src/tui)
+    target_link_libraries(tui-traversal-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-traversal-test COMMAND tui-traversal-test)
+
     add_executable(tui-unicode-test tui-unicode-test.cpp)
     target_include_directories(tui-unicode-test PRIVATE ../src/tui)
     target_link_libraries(tui-unicode-test PRIVATE tui Catch2::Catch2WithMain)
