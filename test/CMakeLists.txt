@@ -42,6 +42,10 @@ if(TARGET tui)
     target_link_libraries(tui-input-events-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-input-events-test COMMAND tui-input-events-test)
 
+    add_executable(tui-keyboard-test tui-keyboard-test.cpp)
+    target_link_libraries(tui-keyboard-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-keyboard-test COMMAND tui-keyboard-test)
+
     add_executable(tui-invalidation-test tui-invalidation-test.cpp)
     target_include_directories(tui-invalidation-test PRIVATE ../src/tui)
     target_link_libraries(tui-invalidation-test PRIVATE tui Catch2::Catch2WithMain)
