@@ -1,6 +1,8 @@
 #include "application.hpp"
 
 #include "application_priv.hpp"
+#include "events.hpp"
+#include "focus_priv.hpp"
 #include "geometry_priv.hpp"
 #include "layout_tree_priv.hpp"
 #include "render_tree_priv.hpp"
@@ -9,17 +11,21 @@
 #include "widget_priv.hpp"
 
 #include <jb/core/application.hpp>
+#include <jb/core/event.hpp>
 #include <jb/core/event_loop.hpp>
 #include <jb/core/logging.hpp>
 #include <jb/core/scope_exit.hpp>
 #include <jb/core/thread_context.hpp>
 #include <jb/tui/geometry.hpp>
+#include <jb/tui/input.hpp>
 #include <jb/tui/painter.hpp>
 
 #include <atomic>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace jb::tui {
 namespace {
@@ -35,6 +41,25 @@ auto present_frame(priv::ApplicationPrivate& data, Widget* root, Rect viewport) 
         priv::paint_tree(*root, painter, data.back_buffer.rect());
     }
     return data.renderer.present(data.back_buffer);
+}
+
+auto key_route_is_current(std::vector<priv::WidgetRef> const& route, Widget* registered_root) -> bool
+{
+    if (route.back().get() != registered_root || !registered_root || registered_root->parent()) {
+        return false;
+    }
+
+    // Consecutive entries record the original parent edges. Start at the
+    // root so each expected parent has already passed its lifetime check.
+    auto* parent = registered_root;
+    for (auto entry = std::next(route.rbegin()); entry != route.rend(); ++entry) {
+        auto* widget = entry->get();
+        if (!widget || widget->parent_widget() != parent) {
+            return false;
+        }
+        parent = widget;
+    }
+    return true;
 }
 
 } // namespace
@@ -139,6 +164,74 @@ auto Application::set_main_widget(Widget* widget) -> bool
     request_layout();
     revalidate_focus(FocusReason::MainWidgetChanged);
     return true;
+}
+
+auto Application::dispatch_key_event(KeyEvent& event) -> bool
+{
+    if (event.type() != EventTypes::KeyPress && event.type() != EventTypes::KeyRelease) {
+        // KeyEvent's constructor has already diagnosed the inert value.
+        if (event.type() != jb::core::Event::None) {
+            jb::core::log_fatal("Application::dispatch_key_event: invalid event type {}", event.type());
+        }
+        return event.accepted();
+    }
+    if (event.accepted()) {
+        return true;
+    }
+
+    auto const* data    = d_ptr<priv::ApplicationPrivate const>();
+    auto*       focused = focus_widget();
+    if (focused && !can_focus(*focused)) {
+        // Core-level parent changes can bypass focus evacuation. Allow empty
+        // focus traversal after the repair, unless its observers made a choice.
+        auto const  focus_revision        = data->focus_revision;
+        auto const  registration_revision = data->registration_revision;
+        auto* const root                  = main_widget();
+        clear_focus();
+        if (data->focus_revision != focus_revision + 1 || data->registration_revision != registration_revision ||
+            main_widget() != root || event.accepted()) {
+            return event.accepted();
+        }
+        focused = nullptr;
+    }
+
+    if (focused) {
+        auto const                   focus_revision        = data->focus_revision;
+        auto const                   registration_revision = data->registration_revision;
+        std::vector<priv::WidgetRef> route;
+        for (auto* widget = focused; widget; widget = widget->parent_widget()) {
+            route.push_back({.pointer = widget, .lifetime = widget->d_ptr<priv::WidgetPrivate>()->lifetime});
+        }
+
+        auto const route_is_current = [&] {
+            return data->focus_revision == focus_revision && data->registration_revision == registration_revision &&
+                   key_route_is_current(route, main_widget()) && can_focus(*route.front().get());
+        };
+        for (auto const& receiver : route) {
+            if (!route_is_current()) {
+                return event.accepted();
+            }
+            // Core's result means the receiver recognized the event type.
+            jb::core::Application::send_event(receiver.get(), event);
+            if (event.accepted()) {
+                return true;
+            }
+        }
+        // Even the final receiver can invalidate the route before Tab fallback.
+        if (!route_is_current()) {
+            return event.accepted();
+        }
+    }
+
+    if (event.type() == EventTypes::KeyPress && event.key() == Key::Tab) {
+        auto const modifiers = event.modifiers();
+        auto const forward   = modifiers.none();
+        if ((forward || modifiers.bits() == KeyModifiers{KeyModifier::Shift}.bits()) &&
+            priv::advance_tab_focus(*this, forward)) {
+            event.accept();
+        }
+    }
+    return event.accepted();
 }
 
 auto Application::register_shown_top_level(Widget* widget) const -> bool

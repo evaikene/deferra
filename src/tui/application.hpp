@@ -7,6 +7,7 @@
 namespace jb::tui {
 
 struct Rect;
+class KeyEvent;
 class Widget;
 
 namespace priv {
@@ -69,6 +70,20 @@ public:
     /// Clears keyboard focus on the application thread, if any.
     /// @throws Any exception from synchronous notifications.
     void clear_focus();
+
+    /// Delivers a key press or release synchronously on the application thread.
+    /// An ignored event bubbles from the focused widget through its ancestors
+    /// until accepted or the original route becomes invalid. An ignored Tab
+    /// press with no modifiers or only Shift can move focus after delivery,
+    /// or begin traversal when there is no focus. Returns event.accepted().
+    ///
+    /// Invalid types are programming errors. Event::None from failed KeyEvent
+    /// construction is inert.
+    /// Keep the event, application, executing receivers and their owners alive
+    /// through callbacks, including across nested event pumps.
+    /// @throws Any exception from synchronous key or focus callbacks. Committed
+    /// state and queued repaint requests survive an interrupted dispatch.
+    [[nodiscard]] auto dispatch_key_event(KeyEvent& event) -> bool;
 
     /// Query focus_widget() for current state, including in queued slots.
     /// Destruction clears focus before notifying surviving observers. The
