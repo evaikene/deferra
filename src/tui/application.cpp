@@ -4,6 +4,7 @@
 #include "events.hpp"
 #include "focus_priv.hpp"
 #include "geometry_priv.hpp"
+#include "input_dispatch_priv.hpp"
 #include "layout_tree_priv.hpp"
 #include "render_tree_priv.hpp"
 #include "tui_object_priv.hpp"
@@ -230,6 +231,57 @@ auto Application::dispatch_key_event(KeyEvent& event) -> bool
             priv::advance_tab_focus(*this, forward)) {
             event.accept();
         }
+    }
+    return event.accepted();
+}
+
+auto Application::dispatch_mouse_event(MouseEvent& event) -> bool
+{
+    auto const type = event.type();
+    if (type != EventTypes::MousePress && type != EventTypes::MouseRelease && type != EventTypes::MouseMove) {
+        // MouseEvent's constructor has already diagnosed the inert value.
+        if (type != jb::core::Event::None) {
+            jb::core::log_fatal("Application::dispatch_mouse_event: invalid event type {}", type);
+        }
+        return event.accepted();
+    }
+    if (event.accepted()) {
+        return true;
+    }
+
+    auto const*            data                  = d_ptr<priv::ApplicationPrivate const>();
+    auto const             registration_revision = data->registration_revision;
+    auto const             screen_pos            = event.screen_pos();
+    priv::MouseRoute const route{main_widget(), viewport(), screen_pos};
+    if (route.recipients().empty()) {
+        return false;
+    }
+
+    if (type == EventTypes::MousePress && event.button() == MouseButton::Left) {
+        for (auto const& receiver : route.recipients()) {
+            auto*      widget = receiver.widget.get();
+            auto const policy = widget->focus_policy();
+            if ((policy == FocusPolicy::ClickFocus || policy == FocusPolicy::StrongFocus) && can_focus(*widget)) {
+                change_focus(widget, FocusReason::Mouse);
+                break;
+            }
+        }
+    }
+
+    // Focus callbacks and earlier mouse handlers can invalidate this path.
+    // Focus redirection alone leaves the original hit eligible for delivery.
+    for (auto const& receiver : route.recipients()) {
+        if (event.accepted() || data->registration_revision != registration_revision ||
+            !route.is_current(main_widget(), viewport(), screen_pos)) {
+            break;
+        }
+
+        // A nested dispatch may use the same event. Restore the caller's
+        // local position when control returns to its handler.
+        auto const          previous_pos = event.local_pos();
+        jb::core::ScopeExit restore_pos{[&] { event.set_local_pos(previous_pos); }};
+        event.set_local_pos(receiver.local_pos);
+        jb::core::Application::send_event(receiver.widget.get(), event);
     }
     return event.accepted();
 }
