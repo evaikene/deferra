@@ -70,6 +70,10 @@ if(TARGET tui)
     target_link_libraries(tui-layout-allocation-test PRIVATE tui Catch2::Catch2WithMain)
     add_test(NAME tui-layout-allocation-test COMMAND tui-layout-allocation-test)
 
+    add_executable(tui-mouse-test tui-mouse-test.cpp)
+    target_link_libraries(tui-mouse-test PRIVATE tui Catch2::Catch2WithMain)
+    add_test(NAME tui-mouse-test COMMAND tui-mouse-test)
+
     add_executable(tui-paint-event-test tui-paint-event-test.cpp)
     target_include_directories(tui-paint-event-test PRIVATE ../src/tui)
     target_link_libraries(tui-paint-event-test PRIVATE tui Catch2::Catch2WithMain)

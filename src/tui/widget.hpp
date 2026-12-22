@@ -25,6 +25,7 @@ class ShowEvent;
 namespace priv {
 class FocusExclusion;
 class FocusOrder;
+class MouseRoute;
 struct LayoutNode;
 struct LayoutPassContext;
 struct PaintRecipient;
@@ -343,6 +344,7 @@ private:
     friend class Application;
     friend class priv::FocusExclusion;
     friend class priv::FocusOrder;
+    friend class priv::MouseRoute;
     friend struct priv::LayoutNode;
     friend struct priv::PaintRecipient;
     class StateNotifications;

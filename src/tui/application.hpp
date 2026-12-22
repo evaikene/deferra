@@ -8,6 +8,7 @@ namespace jb::tui {
 
 struct Rect;
 class KeyEvent;
+class MouseEvent;
 class Widget;
 
 namespace priv {
@@ -84,6 +85,25 @@ public:
     /// @throws Any exception from synchronous key or focus callbacks. Committed
     /// state and queued repaint requests survive an interrupted dispatch.
     [[nodiscard]] auto dispatch_key_event(KeyEvent& event) -> bool;
+
+    /// Hit-tests the committed widget geometry and delivers a mouse press,
+    /// release or move synchronously on the application thread. A disabled
+    /// topmost hit blocks delivery. Releases and moves use their own hit test.
+    /// A left press can give logical focus to the nearest eligible ClickFocus
+    /// or StrongFocus widget on the hit path before delivery.
+    ///
+    /// An ignored event bubbles from the hit through its ancestors until
+    /// accepted or the original route becomes invalid. The screen position is
+    /// fixed. The local position is valid for the current routed callback.
+    /// Returns event.accepted(). A focus change alone leaves acceptance unchanged.
+    ///
+    /// Invalid types are programming errors. Event::None from failed MouseEvent
+    /// construction is inert.
+    /// Keep the event, application, executing receivers and their owners alive
+    /// through callbacks, including across nested event pumps.
+    /// @throws Any exception from synchronous mouse or focus callbacks. Committed
+    /// state and queued repaint requests survive an interrupted dispatch.
+    [[nodiscard]] auto dispatch_mouse_event(MouseEvent& event) -> bool;
 
     /// Query focus_widget() for current state, including in queued slots.
     /// Destruction clears focus before notifying surviving observers. The
